@@ -1534,7 +1534,7 @@ local function notify(title, content)
 end
 
 local Window = WindUI:CreateWindow({
-    Title = "StOriel Hub",
+    Title = "xloy",
     Author = "StOriel",
     Icon = "solar:shield-bold",
     Folder = "StOrielHub",
@@ -2247,7 +2247,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "StOriel Hub v6",
+    Title = "xloy v6",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })

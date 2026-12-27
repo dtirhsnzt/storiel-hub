@@ -1,5 +1,5 @@
 --[[
-    StOriel AllInOne v1 · 圣奥里 (StOriel) 三件套合并脚本 (单次粘贴 / 单次 loadstring)
+    xloy AllInOne v1 · 圣奥里 (StOriel) 三件套合并脚本 (单次粘贴 / 单次 loadstring)
     内置顺序: Stealth v4 (反作弊绕过) → Hub v6 (功能面板) → Probe v7 (抓包器)
     用法: 整段粘贴执行; 或 loadstring(game:HttpGet(".../dist/StOriel_AllInOne.lua"))()
     三段各自 pcall 包裹: 一段报错不拖死其余两段, 重跑先按栈顶到底卸旧三件套, 不叠 hook
@@ -2174,7 +2174,7 @@ local function notify(title, content)
 end
 
 local Window = WindUI:CreateWindow({
-    Title = "StOriel Hub",
+    Title = "xloy",
     Author = "StOriel",
     Icon = "solar:shield-bold",
     Folder = "StOrielHub",
@@ -2887,7 +2887,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "StOriel Hub v6",
+    Title = "xloy v6",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })

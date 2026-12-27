@@ -1,4 +1,4 @@
-# StOriel Hub · 圣奥里 (StOriel) 工具集
+# xloy · 圣奥里 (StOriel) 工具集
 
 仓库：<https://github.com/dtirhsnzt/storiel-hub>
 
@@ -28,7 +28,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ```
 .
 ├── loader/
-│   └── StOriel_Loader.lua      原生 UI 加载器 v2（胶囊面板 + 系统通知条）
+│   └── StOriel_Loader.lua      xloy Loader v3（WindUI 窗口，标题 xloy）
 ├── scripts/
 │   ├── StOriel_Stealth.lua     反作弊绕过层 v4
 │   ├── StOriel_Hub.lua         功能面板 v6（WindUI，扩展版）
@@ -180,9 +180,9 @@ git add . && git commit -m "update scripts" && git push
 
 | 文件 | 版本 | 备注 |
 |---|---|---|
-| `StOriel_Loader.lua` | v2 | GitHub raw + jsDelivr 回退、外部 CFG 覆盖、成功/失败变色与系统通知 |
+| `StOriel_Loader.lua` | v3 | UI 换成 WindUI（窗口标题 xloy + 悬浮按钮），保留 raw/jsDelivr 回退、外部 CFG 覆盖、成功/失败 Notify + 系统通知 |
 | `StOriel_Stealth.lua` | v4 | 两级告警确认、名字规则收紧+放行名单、链式传送修复、GameRules 全字段降级 |
-| `StOriel_Hub.lua` | v6 | v5 基础 + 扩展页签（全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK）、玩家传送、收藏点跨会话、FPS/坐标 HUD、玩家血量 ESP、一键买齐工具、F6–F9 热键、远程加载 Probe/Focus |
+| `StOriel_Hub.lua` | v6（标题改 `xloy`） | v5 基础 + 扩展页签（全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK）、玩家传送、收藏点跨会话、FPS/坐标 HUD、玩家血量 ESP、一键买齐工具、F6–F9 热键、远程加载 Probe/Focus |
 | `StOriel_Focus.lua` | v1 | 定向抓包：只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote，其余已抓过的自动跳过；写 `抓包数据/StOriel_focus.log` |
 | `StOriel_Probe.lua` | v7 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退 |
 | `StOriel_AllInOne.lua` | v1 | 三段 pcall 合并、明确成功/失败提示 |

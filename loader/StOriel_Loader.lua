@@ -1,31 +1,35 @@
 --[[
-    StOriel Loader v2 · 圣奥里 (StOriel) 三件套加载器 · 原生 UI
+    xloy Loader v3 · 圣奥里 (StOriel) 三件套加载器 · WindUI
     三件套: StOriel_Stealth.lua (反作弊绕过) / StOriel_Hub.lua (功能面板) / StOriel_Probe.lua (抓包器)
     用法: 把三个 .lua 放进执行器工作目录 (脚本根目录/工作区目录/StOriel 子目录都认),
           注入本文件后点「启动」;
           或把 CFG.github 填成 "用户名/仓库名" (公开库), 自动从 raw 拉 scripts/ 下三件套,
           raw 失败自动换 jsDelivr 镜像; 也可用 CFG.base 直接指定以 / 结尾的远程目录
     提示: 每次加载结束都会明确打印 "[OK] 脚本加载成功" 或 "[FAIL] 脚本加载失败",
-          面板结果变色 (绿/红) 并弹系统通知条; 失败会带上哪个模块、什么原因
-    界面: 胶囊拖动移位, 单击展开/收起 (带缩放动画); 标题栏拖动面板; 右下 ◢ 拖拽改大小
-    接口: getgenv().StOrielLoader.{run, loadCore, loadAll, loadProbe, unloadAll, detect, destroy}
+          WindUI Notify + 系统通知条同步提示; 失败会带上哪个模块、什么原因
+    界面: WindUI 窗口"xloy" + 悬浮按钮(手机端), PC 用 RightShift 开关
+    接口: getgenv().StOrielLoader / getgenv().xloyLoader
+          .{run, loadCore, loadAll, loadProbe, unloadAll, detect, destroy}
     说明: destroy() 只卸加载器界面, 已加载的脚本继续运行; 要停脚本用「全卸」或各自 destroy()
 ]]
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
 local StarterGui = game:GetService("StarterGui")
 
--- 重复执行先卸旧加载器
+-- 重复执行先卸旧加载器 (新旧两个全局名都查)
 if type(getgenv) == "function" then
     pcall(function()
-        local old = getgenv().StOrielLoader
-        if type(old) == "table" and type(old.destroy) == "function" then old.destroy() end
+        local g = getgenv()
+        for _, tag in ipairs({ "StOrielLoader", "xloyLoader" }) do
+            local old = g[tag]
+            if type(old) == "table" and type(old.destroy) == "function" then old.destroy() end
+        end
     end)
 end
-if type(_G.StOrielLoader) == "table" and type(_G.StOrielLoader.destroy) == "function" then
-    pcall(_G.StOrielLoader.destroy)
+for _, tag in ipairs({ "StOrielLoader", "xloyLoader" }) do
+    local old = rawget(_G, tag)
+    if type(old) == "table" and type(old.destroy) == "function" then pcall(old.destroy) end
 end
 
 local CFG = {
@@ -243,252 +247,63 @@ local function toast(title, text)
     end)
 end
 
--- ================= 原生 UI =================
+-- ================= WindUI 窗口 =================
 
-local C_BG    = Color3.fromRGB(18, 18, 24)
-local C_PANEL = Color3.fromRGB(24, 24, 32)
-local C_HEAD  = Color3.fromRGB(32, 32, 42)
-local C_BTN   = Color3.fromRGB(44, 44, 56)
-local C_ON    = Color3.fromRGB(30, 110, 70)
-local C_ACC   = Color3.fromRGB(120, 220, 160)
-local C_TXT   = Color3.fromRGB(232, 232, 240)
-
-local gui = Instance.new("ScreenGui")
-gui.Name = "StOriel_Loader"
-gui.ResetOnSpawn = false
-gui.DisplayOrder = 998
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-local okGui = pcall(function()
-    gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
-end)
-if not okGui or not gui.Parent then
-    gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-end
-
-local function corner(parent, r)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, r)
-    c.Parent = parent
-    return c
-end
-
-local function stroke(parent, color, trans)
-    local s = Instance.new("UIStroke")
-    s.Color = color
-    s.Transparency = trans or 0.4
-    s.Thickness = 1
-    s.Parent = parent
-    return s
-end
-
-local function mkButton(parent, text, onClick)
-    local b = Instance.new("TextButton")
-    b.BackgroundColor3 = C_BTN
-    b.BorderSizePixel = 0
-    b.TextColor3 = C_TXT
-    b.TextSize = 13
-    b.Font = Enum.Font.GothamMedium
-    b.Text = text
-    b.AutoButtonColor = true
-    b.TextTruncate = Enum.TextTruncate.AtEnd
-    b.Parent = parent
-    corner(b, 6)
-    b.MouseButton1Click:Connect(function()
-        local ok, err = pcall(onClick)
-        if not ok then warn("[Loader] " .. tostring(err)) end
-    end)
-    return b
-end
-
-local togglePanel, refresh
-
--- 胶囊
-local cap = Instance.new("TextButton")
-cap.Name = "Capsule"
-cap.Size = UDim2.fromOffset(150, 36)
-cap.Position = UDim2.fromOffset(40, 96)
-cap.BackgroundColor3 = C_PANEL
-cap.BorderSizePixel = 0
-cap.AutoButtonColor = false
-cap.Text = "● ST LOADER"
-cap.TextColor3 = C_ACC
-cap.TextSize = 13
-cap.Font = Enum.Font.GothamBold
-cap.ClipsDescendants = true
-cap.Parent = gui
-corner(cap, 18)
-local capStroke = stroke(cap, C_ACC, 0.35)
-
--- 面板
-local panel = Instance.new("Frame")
-panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(380, 284)
-panel.Position = UDim2.fromOffset(40, 140)
-panel.BackgroundColor3 = C_PANEL
-panel.BorderSizePixel = 0
-panel.Visible = false
-panel.Parent = gui
-corner(panel, 10)
-stroke(panel, C_ACC, 0.55)
-
-local head = Instance.new("Frame")
-head.Name = "Head"
-head.Size = UDim2.new(1, 0, 0, 28)
-head.BackgroundColor3 = C_HEAD
-head.BorderSizePixel = 0
-head.Parent = panel
-corner(head, 10)
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -46, 1, 0)
-title.Position = UDim2.fromOffset(12, 0)
-title.BackgroundTransparency = 1
-title.Text = "StOriel Loader"
-title.TextColor3 = C_ACC
-title.TextSize = 14
-title.Font = Enum.Font.GothamBold
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = head
-
-local foldBtn = mkButton(head, "–", function() panel.Visible = false end)
-foldBtn.Size = UDim2.fromOffset(26, 20)
-foldBtn.Position = UDim2.new(1, -32, 0, 4)
-
-local stateLabel = Instance.new("TextLabel")
-stateLabel.Name = "State"
-stateLabel.Position = UDim2.fromOffset(12, 32)
-stateLabel.Size = UDim2.new(1, -24, 0, 16)
-stateLabel.BackgroundTransparency = 1
-stateLabel.TextColor3 = Color3.fromRGB(180, 200, 190)
-stateLabel.TextSize = 12
-stateLabel.Font = Enum.Font.Code
-stateLabel.TextXAlignment = Enum.TextXAlignment.Left
-stateLabel.Text = "Stealth:OFF  Hub:OFF  Probe:OFF"
-stateLabel.Parent = panel
-
-local resultLabel = Instance.new("TextLabel")
-resultLabel.Name = "Result"
-resultLabel.Position = UDim2.fromOffset(12, 154)
-resultLabel.Size = UDim2.new(1, -24, 1, -166)
-resultLabel.BackgroundColor3 = C_BG
-resultLabel.BorderSizePixel = 0
-resultLabel.TextColor3 = Color3.fromRGB(210, 214, 225)
-resultLabel.TextSize = 12
-resultLabel.Font = Enum.Font.Code
-resultLabel.TextXAlignment = Enum.TextXAlignment.Left
-resultLabel.TextYAlignment = Enum.TextYAlignment.Top
-resultLabel.TextWrapped = true
-resultLabel.Text = "结果: 就绪"
-resultLabel.Parent = panel
-corner(resultLabel, 6)
-
-local grip = Instance.new("TextButton")
-grip.Name = "ScaleGrip"
-grip.Size = UDim2.fromOffset(18, 18)
-grip.AnchorPoint = Vector2.new(1, 1)
-grip.Position = UDim2.new(1, -4, 1, -4)
-grip.BackgroundTransparency = 1
-grip.Text = "◢"
-grip.TextColor3 = C_ACC
-grip.TextSize = 14
-grip.Font = Enum.Font.GothamBold
-grip.AutoButtonColor = false
-grip.Parent = panel
-
--- ================= 拖拽 / 缩放 =================
-
-local drag = nil
-local uiConns = {}
-
-local function beginDrag(kind, inp)
-    if kind == "cap" then
-        drag = { kind = kind, start = inp.Position, pos = cap.Position, moved = false }
-    elseif kind == "panel" then
-        drag = { kind = kind, start = inp.Position, pos = panel.Position, moved = false }
-    elseif kind == "grip" then
-        drag = { kind = kind, start = inp.Position, size = panel.Size, moved = false }
-    end
-end
-
-local function bindDrag(obj, kind)
-    obj.InputBegan:Connect(function(inp)
-        if inp.UserInputType == Enum.UserInputType.MouseButton1
-            or inp.UserInputType == Enum.UserInputType.Touch then
-            beginDrag(kind, inp)
-        end
-    end)
-end
-
-bindDrag(cap, "cap")
-bindDrag(head, "panel")
-bindDrag(grip, "grip")
-
-uiConns[#uiConns + 1] = UIS.InputChanged:Connect(function(inp)
-    if not drag then return end
-    if inp.UserInputType ~= Enum.UserInputType.MouseMovement
-        and inp.UserInputType ~= Enum.UserInputType.Touch then
-        return
-    end
-    local d = inp.Position - drag.start
-    if math.abs(d.X) + math.abs(d.Y) > 4 then drag.moved = true end
-    if not drag.moved then return end
-    if drag.kind == "cap" then
-        cap.Position = UDim2.new(0, drag.pos.X.Offset + d.X, 0, drag.pos.Y.Offset + d.Y)
-    elseif drag.kind == "panel" then
-        panel.Position = UDim2.new(0, drag.pos.X.Offset + d.X, 0, drag.pos.Y.Offset + d.Y)
-    elseif drag.kind == "grip" then
-        local w = math.max(300, drag.size.X.Offset + d.X)
-        local h = math.max(240, drag.size.Y.Offset + d.Y)
-        panel.Size = UDim2.fromOffset(w, h)
-    end
-end)
-
-uiConns[#uiConns + 1] = UIS.InputEnded:Connect(function(inp)
-    if not drag then return end
-    if inp.UserInputType ~= Enum.UserInputType.MouseButton1
-        and inp.UserInputType ~= Enum.UserInputType.Touch then
-        return
-    end
-    local d = drag
-    drag = nil
-    if d.kind == "cap" and not d.moved then
-        togglePanel()
-    end
-end)
-
-function togglePanel()
-    panel.Visible = not panel.Visible
-    if panel.Visible then
-        local w, h = panel.Size.X.Offset, panel.Size.Y.Offset
-        panel.Size = UDim2.fromOffset(math.floor(w * 0.92), math.floor(h * 0.92))
-        TweenService:Create(
-            panel,
-            TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-            { Size = UDim2.fromOffset(w, h) }
-        ):Play()
-    end
-    TweenService:Create(
-        cap,
-        TweenInfo.new(0.10, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-        { Size = UDim2.fromOffset(164, 40) }
-    ):Play()
-    task.delay(0.11, function()
-        pcall(function()
-            TweenService:Create(
-                cap,
-                TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-                { Size = UDim2.fromOffset(150, 36) }
-            ):Play()
+local WindUI
+do
+    local urls = {
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+    }
+    for _, url in ipairs(urls) do
+        local ok, res = pcall(function()
+            return loadstring(game:HttpGet(url))()
         end)
+        if ok and type(res) == "table" then
+            WindUI = res
+            break
+        end
+        warn("[xloy Loader] WindUI 源失败: " .. url .. " -> " .. tostring(res))
+    end
+end
+if not WindUI then
+    warn("[xloy Loader] WindUI 加载失败, 检查执行器的 loadstring / HttpGet")
+    return
+end
+
+local Window = WindUI:CreateWindow({
+    Title = "xloy",
+    Author = "xloy",
+    Icon = "solar:shield-bold",
+    Folder = "xloy",
+    Size = UDim2.fromOffset(500, 420),
+    Theme = "Dark",
+    ToggleKey = Enum.KeyCode.RightShift,
+    Topbar = { Height = 40, ButtonsType = "Mac" },
+    OpenButton = {
+        Title = "xloy",
+        Enabled = true,
+        Draggable = true,
+        OnlyMobile = false,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Scale = 0.55,
+        Color = ColorSequence.new(Color3.fromRGB(90, 200, 255)),
+    },
+})
+if UIS.TouchEnabled then
+    pcall(function() Window:SetUIScale(0.82) end)
+end
+Window:Tag({ Title = "Loader v3", Color = "ElementBackground" })
+
+local function notify(title, content)
+    pcall(function()
+        WindUI:Notify({ Title = title, Content = content, Icon = "solar:bell-bold", Duration = 4 })
     end)
 end
 
--- ================= 状态 / 动作 =================
-
-local busy = false
-local destroyed = false
-local lastResult = "就绪"
-local lastOK = nil   -- nil=中性, true=成功, false=失败
+local busy, destroyed = false, false
+local lastResult, lastOK = "就绪", nil
 
 local function stateText()
     local s = {}
@@ -498,21 +313,9 @@ local function stateText()
     return table.concat(s, "  ")
 end
 
-function refresh()
+local function refresh()
     if destroyed then return end
-    if stateLabel then stateLabel.Text = stateText() end
-    if resultLabel then
-        local txt = "结果: " .. lastResult
-        if #txt > 420 then txt = txt:sub(1, 417) .. "..." end
-        resultLabel.Text = txt
-        if lastOK == true then
-            resultLabel.TextColor3 = Color3.fromRGB(120, 255, 170)
-        elseif lastOK == false then
-            resultLabel.TextColor3 = Color3.fromRGB(255, 140, 140)
-        else
-            resultLabel.TextColor3 = Color3.fromRGB(210, 214, 225)
-        end
-    end
+    print("[xloy Loader] 状态: " .. stateText())
 end
 
 local function act(name, work)
@@ -520,7 +323,7 @@ local function act(name, work)
     busy = true
     lastResult = name .. " 执行中..."
     lastOK = nil
-    refresh()
+    print("[xloy Loader] " .. lastResult)
     task.spawn(function()
         local ok, msg = pcall(work)
         if not ok then msg = "报错: " .. tostring(msg) end
@@ -535,59 +338,71 @@ local function act(name, work)
             lastOK = nil
         end
         busy = false
-        if destroyed then return end   -- 加载途中界面已被重载/销毁, 不再动 UI/弹条
-        refresh()
-        print("[Loader] " .. lastResult)
+        print("[xloy Loader] " .. lastResult)
         if lastOK == true then
-            toast("StOriel 脚本加载成功", name .. " 已完成")
+            notify("脚本加载成功", name .. " 已完成")
+            toast("xloy 脚本加载成功", name .. " 已完成")
         elseif lastOK == false then
-            toast("StOriel 脚本加载失败", "看面板结果 / Console 的 [Loader] 行")
+            notify("脚本加载失败", msg)
+            toast("xloy 脚本加载失败", "看控制台 [xloy Loader] 行")
+        else
+            notify(name, msg)
         end
     end)
 end
 
--- 六个按钮: 2 列 x 3 行
-local btnCore = mkButton(panel, "启动 Stealth+Hub", function()
-    act("启动", function() return loadSet({ "stealth", "hub" }) end)
-end)
-btnCore.Size = UDim2.fromOffset(176, 28)
-btnCore.Position = UDim2.fromOffset(12, 54)
+local tabMain = Window:Tab({ Title = "加载", Icon = "download" })
+local secMain = tabMain:Section({ Title = "三件套", Box = true, BoxBorder = true, Opened = true })
+secMain:Button({
+    Title = "启动 Stealth + Hub",
+    Desc = "全卸旧实例后按顺序装 Stealth → Hub",
+    Icon = "play",
+    Callback = function() act("启动", function() return loadSet({ "stealth", "hub" }) end) end,
+})
+secMain:Button({
+    Title = "全部 (含 Probe)",
+    Desc = "Stealth → Hub → Probe",
+    Icon = "package",
+    Callback = function() act("全部", function() return loadSet(CFG.order) end) end,
+})
+secMain:Button({
+    Title = "只加 Probe",
+    Desc = "不动已在跑的 Stealth / Hub",
+    Icon = "radio",
+    Callback = function() act("Probe", function() return loadProbeOnly() end) end,
+})
+secMain:Button({
+    Title = "全部卸载",
+    Desc = "按 Probe → Hub → Stealth 还原 namecall hook",
+    Icon = "trash-2",
+    Callback = function()
+        act("全卸", function()
+            local n = unloadAll()
+            task.wait(0.2)
+            return "已卸载 " .. n .. " 个"
+        end)
+    end,
+})
 
-local btnAll = mkButton(panel, "全部 (含 Probe)", function()
-    act("全部", function() return loadSet(CFG.order) end)
-end)
-btnAll.Size = UDim2.fromOffset(176, 28)
-btnAll.Position = UDim2.fromOffset(194, 54)
+local secInfo = tabMain:Section({ Title = "源与状态", Box = true, BoxBorder = true, Opened = true })
+secInfo:Button({
+    Title = "检测源文件",
+    Desc = "远程源 + 本地候选目录能否读到三个 .lua",
+    Icon = "search",
+    Callback = function() act("检测", function() return detectFiles() end) end,
+})
+secInfo:Button({
+    Title = "刷新状态",
+    Desc = "把 Stealth / Hub / Probe 运行状态打到控制台",
+    Icon = "refresh-cw",
+    Callback = function() refresh() end,
+})
 
-local btnProbe = mkButton(panel, "只加 Probe", function()
-    act("Probe", function() return loadProbeOnly() end)
-end)
-btnProbe.Size = UDim2.fromOffset(176, 28)
-btnProbe.Position = UDim2.fromOffset(12, 88)
-
-local btnDetect = mkButton(panel, "检测源文件", function()
-    act("检测", function() return detectFiles() end)
-end)
-btnDetect.Size = UDim2.fromOffset(176, 28)
-btnDetect.Position = UDim2.fromOffset(194, 88)
-
-local btnUnload = mkButton(panel, "全部卸载", function()
-    act("全卸", function()
-        local n = unloadAll()
-        task.wait(0.2)
-        return "已卸载 " .. n .. " 个"
-    end)
-end)
-btnUnload.Size = UDim2.fromOffset(176, 28)
-btnUnload.Position = UDim2.fromOffset(12, 122)
-
-local btnRefresh = mkButton(panel, "刷新状态", function()
-    refresh()
-end)
-btnRefresh.Size = UDim2.fromOffset(176, 28)
-btnRefresh.Position = UDim2.fromOffset(194, 122)
-
-refresh()
+tabMain:Paragraph({
+    Title = "加载成功 / 失败提示",
+    Desc = "每次加载结束: 控制台打印 [OK] 脚本加载成功 / [FAIL] 脚本加载失败; WindUI Notify 和系统通知条同步弹, 失败会写明哪个模块、什么原因。",
+    Icon = "solar:info-circle-bold",
+})
 
 -- ================= 对外接口 =================
 
@@ -608,27 +423,31 @@ local API = {
     detect = detectFiles,
     destroy = function()
         destroyed = true
-        for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
-        uiConns = {}
-        drag = nil
-        pcall(function() gui:Destroy() end)
+        pcall(function() Window:Destroy() end)
         _G.StOrielLoader = nil
+        _G.xloyLoader = nil
         if type(getgenv) == "function" then
             pcall(function()
                 local g = getgenv()
                 if g.StOrielLoader == API then g.StOrielLoader = nil end
+                if g.xloyLoader == API then g.xloyLoader = nil end
             end)
         end
     end,
 }
 
 _G.StOrielLoader = API
+_G.xloyLoader = API
 if type(getgenv) == "function" then
-    pcall(function() getgenv().StOrielLoader = API end)
+    pcall(function()
+        local g = getgenv()
+        g.StOrielLoader = API
+        g.xloyLoader = API
+    end)
 end
 
 local bases = remoteBases()
-print(string.format("[Loader] 就绪 v2, readfile=%s, loadstring=%s, github=%s, 远程=%s",
+print(string.format("[xloy Loader] 就绪 v3(WindUI), readfile=%s, loadstring=%s, github=%s, 远程=%s",
     tostring(FS.read ~= nil), tostring(type(loadstring) == "function"),
     CFG.github ~= "" and CFG.github or "未配置",
     #bases > 0 and bases[1] or "未配置"))
