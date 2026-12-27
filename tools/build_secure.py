@@ -3,7 +3,8 @@
 """build_secure.py · 生成「授权下发」用的保护构建
 
 做三件事:
-  1. 把 scripts/ 里四个脚本逐个混淆/打包 -> secure_dist/*.lua
+  1. 把 scripts/ 里两个主脚本(Stealth/Hub)逐个混淆/打包 -> secure_dist/*.lua
+     (抓包器 Probe/Focus 单独放, 不进主脚本/Worker 下发包)
   2. 生成 worker/bundle.js (Worker 直接 import, 不依赖 KV 存脚本) 和 secure_dist/manifest.json
   3. 记录每个文件的版本头 / 原始大小 / 保护后大小 / sha256, 方便核对
 
@@ -29,11 +30,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from obfuscate import protect  # noqa: E402
 
+# 只打包主脚本: 抓包器(Probe/Focus)单独分发, 不进主脚本/Worker 下发包
 SCRIPTS = [
     ("stealth", "StOriel_Stealth.lua"),
     ("hub", "StOriel_Hub.lua"),
-    ("probe", "StOriel_Probe.lua"),
-    ("focus", "StOriel_Focus.lua"),
 ]
 
 SRC_DIR = os.path.join(ROOT, "scripts")
@@ -43,10 +43,9 @@ WORKER_DIR = os.path.join(ROOT, "worker")
 
 def version_of(src):
     for line in src.splitlines()[:20]:
-        s = line.strip()
-        if s.startswith("--") or not s:
-            if " · " in s:
-                return s.lstrip("- ").strip()
+        s = line.strip().lstrip("- ").strip()
+        if " · " in s:
+            return s
     return ""
 
 

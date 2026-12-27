@@ -3,8 +3,10 @@
     配套: worker/worker.js (Cloudflare Worker) + tools/build_secure.py (混淆打包)
 
     流程: 输入卡密 → POST/GET /login 校验(绑定首次设备) → 拿短期 token →
-          逐个 /script 拉取服务端下发的保护脚本 → loadstring 执行 (Stealth → Hub → Probe)
+          逐个 /script 拉取服务端下发的保护脚本 → loadstring 执行 (Stealth → Hub)
     源码保护: 服务端只下发 secure_dist/ 里的混淆产物; 源码留在 worker/bundle.js 的私有仓库/部署里
+    抓包: Probe/Focus 不写进主脚本, 单独执行抓包脚本; 本加载器只下发 Stealth + Hub
+    界面: WindUI 窗口 xloy + 屏幕常驻可拖动胶囊(点击展开/收起) + 「关闭脚本(卸载并退出)」按钮
     卡密: CFG.api 填部署好的 Worker 地址; 也可用 getgenv().StOrielKeyCfg 覆盖
     提示: 成功 "[OK] 脚本加载成功", 失败 "[FAIL] 脚本加载失败" + 原因(WindUI Notify + 系统通知条)
     接口: getgenv().xloySecureLoader / StOrielSecureLoader
@@ -33,10 +35,10 @@ for _, tag in ipairs({ "StOrielSecureLoader", "xloySecureLoader", "StOrielLoader
 end
 
 local CFG = {
-    api      = "https://xloy-license.3693332036.workers.dev", -- ← 部署 Worker 后改成你的地址(末尾不要 /)
+    api      = "https://xloy-license.3693332036.workers.dev", -- 已部署 Worker 地址(末尾不要 /)
     key      = "",      -- 可留空(界面输入); 也可预填, 建议配合 getgenv().StOrielKeyCfg
     auto     = false,   -- true 且有 key 时, 加载完自动验证并启动 Stealth+Hub
-    order    = { "stealth", "hub", "probe" },
+    order    = { "stealth", "hub" },
     minLen   = 40,      -- 下发内容最短长度, 防空响应
 }
 
@@ -57,10 +59,8 @@ local keyInput = tostring(CFG.key or ""):gsub("%s+", ""):upper()
 local FILES = {
     stealth = { name = "stealth", tag = "StOrielStealth", title = "Stealth" },
     hub     = { name = "hub",     tag = "StOrielHub",     title = "Hub" },
-    probe   = { name = "probe",   tag = "StOrielProbe",   title = "Probe" },
-    focus   = { name = "focus",   tag = "StOrielFocus",   title = "Focus" },
 }
-local UNLOAD_ORDER = { "focus", "probe", "hub", "stealth" }
+local UNLOAD_ORDER = { "hub", "stealth" }
 
 local AUTH = { token = nil, exp = 0, plan = "", key = "" }
 local ran = {}
@@ -271,19 +271,6 @@ local function runSet(keys)
     return head .. " | " .. table.concat(parts, "  ") .. "  | " .. authSummary()
 end
 
-local function loadSingle(key)
-    local okL, msgL = doLogin()
-    if not okL then
-        return "[FAIL] 脚本加载失败 | 授权 : " .. tostring(msgL)
-    end
-    destroyOne(key)
-    task.wait(0.15)
-    local ok, msg = loadOne(key)
-    local part = (ok and "[OK] " or "[FAIL] ") .. FILES[key].title .. (ok and "" or (" : " .. tostring(msg)))
-    local head = ok and "[OK] 脚本加载成功" or "[FAIL] 脚本加载失败"
-    return head .. " | " .. part .. "  | " .. authSummary()
-end
-
 -- ================= WindUI =================
 
 local WindUI
@@ -329,6 +316,102 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
+-- ================= 原生缩放胶囊 (不依赖 WindUI OpenButton, PC/手机都显示) =================
+local capConns = {}
+local capGui = Instance.new("ScreenGui")
+capGui.Name = "xloy_Capsule"
+capGui.ResetOnSpawn = false
+capGui.DisplayOrder = 999
+local capOK = pcall(function()
+    capGui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not capOK or not capGui.Parent then
+    capGui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+end
+local capBtn = Instance.new("TextButton")
+capBtn.Name = "Capsule"
+capBtn.Size = UDim2.fromOffset(122, 36)
+capBtn.Position = UDim2.fromOffset(18, 110)
+capBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+capBtn.BackgroundTransparency = 0.12
+capBtn.BorderSizePixel = 0
+capBtn.AutoButtonColor = false
+capBtn.Text = "▣ xloy"
+capBtn.TextColor3 = Color3.fromRGB(90, 200, 255)
+capBtn.TextSize = 14
+capBtn.Font = Enum.Font.GothamBold
+capBtn.ClipsDescendants = true
+capBtn.Parent = capGui
+local capCorner = Instance.new("UICorner")
+capCorner.CornerRadius = UDim.new(0, 18)
+capCorner.Parent = capBtn
+local capStroke = Instance.new("UIStroke")
+capStroke.Color = Color3.fromRGB(90, 200, 255)
+capStroke.Thickness = 1
+capStroke.Transparency = 0.35
+capStroke.Parent = capBtn
+
+local winOpen = true
+local function syncCapText()
+    capBtn.Text = winOpen and "▣ xloy" or "● xloy"
+    capBtn.TextColor3 = winOpen and Color3.fromRGB(90, 200, 255) or Color3.fromRGB(170, 220, 255)
+end
+local function toggleWin()
+    local closed = nil
+    pcall(function() closed = Window.Closed end)
+    if type(closed) ~= "boolean" then closed = not winOpen end
+    if closed then
+        pcall(function() Window:Open() end)
+        winOpen = true
+    else
+        pcall(function() Window:Close() end)
+        winOpen = false
+    end
+    syncCapText()
+end
+
+local capDrag, capStart, capOrigin, capMoved = nil, nil, nil, false
+capConns[#capConns + 1] = capBtn.InputBegan:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1
+        or inp.UserInputType == Enum.UserInputType.Touch then
+        capDrag = inp
+        capStart = inp.Position
+        capOrigin = capBtn.Position
+        capMoved = false
+    end
+end)
+capConns[#capConns + 1] = UIS.InputChanged:Connect(function(inp)
+    if not capDrag then return end
+    if inp.UserInputType ~= Enum.UserInputType.MouseMovement
+        and inp.UserInputType ~= Enum.UserInputType.Touch then
+        return
+    end
+    local d = inp.Position - capStart
+    if math.abs(d.X) + math.abs(d.Y) > 4 then capMoved = true end
+    if not capMoved then return end
+    capBtn.Position = UDim2.new(0, capOrigin.X.Offset + d.X, 0, capOrigin.Y.Offset + d.Y)
+end)
+capConns[#capConns + 1] = UIS.InputEnded:Connect(function(inp)
+    if not capDrag then return end
+    if inp.UserInputType ~= Enum.UserInputType.MouseButton1
+        and inp.UserInputType ~= Enum.UserInputType.Touch then
+        return
+    end
+    capDrag = nil
+    if not capMoved then toggleWin() end
+end)
+task.spawn(function()
+    while capGui and capGui.Parent do
+        task.wait(0.35)
+        local ok, closed = pcall(function() return Window.Closed end)
+        if ok and type(closed) == "boolean" and winOpen == closed then
+            winOpen = not closed
+            syncCapText()
+        end
+    end
+end)
+syncCapText()
+
 local busy, destroyed = false, false
 local lastResult, lastOK = "就绪", nil
 
@@ -339,12 +422,13 @@ API = {
     login = doLogin,
     loadCore = function() return runSet({ "stealth", "hub" }) end,
     loadAll = function() return runSet(CFG.order) end,
-    loadProbe = function() return loadSingle("probe") end,
-    loadFocus = function() return loadSingle("focus") end,
     unloadAll = unloadAll,
     destroy = function()
         destroyed = true
+        for _, c in ipairs(capConns) do pcall(function() c:Disconnect() end) end
+        capConns = {}
         pcall(function() Window:Destroy() end)
+        pcall(function() capGui:Destroy() end)
         if _G.StOrielSecureLoader == API then _G.StOrielSecureLoader = nil end
         if _G.xloySecureLoader == API then _G.xloySecureLoader = nil end
         if type(getgenv) == "function" then
@@ -385,11 +469,9 @@ local function toast(title, text)
 end
 
 local function stateText()
-    return string.format("Stealth:%s  Hub:%s  Probe:%s  Focus:%s  |  %s",
+    return string.format("Stealth:%s  Hub:%s  |  %s",
         isRunning("stealth") and "ON" or "OFF",
         isRunning("hub") and "ON" or "OFF",
-        isRunning("probe") and "ON" or "OFF",
-        isRunning("focus") and "ON" or "OFF",
         authSummary())
 end
 
@@ -443,29 +525,11 @@ secAct:Button({
     Title = "验证并启动 (Stealth + Hub)",
     Desc = "校验卡密 → 拉取保护脚本 → Stealth → Hub",
     Icon = "play",
-    Callback = function() act("启动", function() return runSet({ "stealth", "hub" }) end) end,
-})
-secAct:Button({
-    Title = "全部 (含 Probe)",
-    Desc = "Stealth → Hub → Probe",
-    Icon = "package",
-    Callback = function() act("全部", function() return runSet(CFG.order) end) end,
-})
-secAct:Button({
-    Title = "只加 Probe (不动在跑的脚本)",
-    Desc = "只校验并重启 Probe",
-    Icon = "radio",
-    Callback = function() act("Probe", function() return loadSingle("probe") end) end,
-})
-secAct:Button({
-    Title = "加载 Focus 定向抓包器",
-    Desc = "只抓新功能还缺的协议",
-    Icon = "crosshair",
-    Callback = function() act("Focus", function() return loadSingle("focus") end) end,
+    Callback = function() act("启动", function() return runSet(CFG.order) end) end,
 })
 secAct:Button({
     Title = "全部卸载",
-    Desc = "Focus → Probe → Hub → Stealth 还原 hook",
+    Desc = "Hub → Stealth 还原 hook (保留本界面)",
     Icon = "trash-2",
     Callback = function()
         act("全卸", function()
@@ -473,6 +537,36 @@ secAct:Button({
             task.wait(0.2)
             return "已卸载 " .. n .. " 个"
         end)
+    end,
+})
+secAct:Button({
+    Title = "关闭脚本 (卸载并退出)",
+    Desc = "卸载 Stealth / Hub 并关闭本加载器界面和胶囊",
+    Icon = "power",
+    Callback = function()
+        if busy or destroyed then return end
+        busy = true
+        task.spawn(function()
+            local ok, n = pcall(unloadAll)
+            if not ok then n = 0 end
+            AUTH.token, AUTH.exp, AUTH.plan = nil, 0, ""
+            print("[xloy Secure] 已关闭脚本, 卸载 " .. tostring(n) .. " 个, 退出加载器")
+            pcall(function() notify("脚本已关闭", "已卸载 " .. tostring(n) .. " 个脚本并退出 xloy") end)
+            pcall(function() toast("xloy 已关闭", "已卸载 " .. tostring(n) .. " 个脚本") end)
+            task.wait(0.45)
+            busy = false
+            pcall(function() API.destroy() end)
+        end)
+    end,
+})
+secAct:Button({
+    Title = "最小化到胶囊",
+    Desc = "收起窗口, 点屏幕上的 xloy 胶囊可再展开",
+    Icon = "minus",
+    Callback = function()
+        pcall(function() Window:Close() end)
+        winOpen = false
+        syncCapText()
     end,
 })
 secAct:Button({
@@ -488,14 +582,14 @@ secAct:Button({
 
 tabMain:Paragraph({
     Title = "保护说明",
-    Desc = "卡密校验和设备绑定在 Worker 服务端完成, 下发的是 secure_dist/ 里的混淆脚本; 脚本正文不暴露在公开链接里。每次点加载都会重新验证, 所以服务端封禁/过期/重置设备立即生效。",
+    Desc = "卡密校验和设备绑定在 Worker 服务端完成, 下发的是 secure_dist/ 里的混淆脚本(Stealth + Hub); Probe/Focus 抓包器已拆出, 单独执行抓包脚本。屏幕胶囊可拖动, 单击展开/收起窗口。",
     Icon = "solar:shield-bold",
 })
 
 if CFG.auto and #keyInput >= 8 then
     task.spawn(function()
         task.wait(0.5)
-        act("自动启动", function() return runSet({ "stealth", "hub" }) end)
+        act("自动启动", function() return runSet(CFG.order) end)
     end)
 end
 

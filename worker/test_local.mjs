@@ -44,7 +44,8 @@ async function main() {
   console.log("1) health");
   let r = await call("/health");
   assert(r.status === 200 && r.data.ok === true, "health ok");
-  assert(r.data.files.includes("hub") && r.data.kv === true, "bundle loaded + kv bound");
+  assert(r.data.files.includes("hub") && r.data.files.includes("stealth") && r.data.kv === true, "bundle loaded + kv bound");
+  assert(!r.data.files.includes("probe") && !r.data.files.includes("focus"), "bundle has no capture scripts");
 
   console.log("2) admin auth");
   r = await call("/admin/genkey", { method: "POST", body: { days: 30 } });
@@ -87,8 +88,12 @@ async function main() {
   r = await call("/script?name=hub&token=" + encodeURIComponent(token) + "&hwid=device-hash-a");
   assert(r.data.ok === true && typeof r.data.code === "string" && r.data.code.startsWith("-- xloy protected"), "hub script fetched");
   assert(r.data.code.length > 1000, "hub code length " + r.data.code.length);
-  r = await call("/script", { method: "POST", headers: { authorization: "Bearer " + token }, body: { name: "focus", hwid: "device-hash-a" } });
-  assert(r.data.ok === true && r.data.code.length > 500, "POST + Bearer header works (focus)");
+  r = await call("/script", { method: "POST", headers: { authorization: "Bearer " + token }, body: { name: "stealth", hwid: "device-hash-a" } });
+  assert(r.data.ok === true && r.data.code.startsWith("-- xloy protected") && r.data.code.length > 1000, "POST + Bearer header works (stealth)");
+  r = await call("/script?name=probe&token=" + encodeURIComponent(token) + "&hwid=device-hash-a");
+  assert(r.data.ok === false, "probe is not in bundle (capture is standalone)");
+  r = await call("/script?name=focus&token=" + encodeURIComponent(token) + "&hwid=device-hash-a");
+  assert(r.data.ok === false, "focus is not in bundle (capture is standalone)");
   r = await call("/script?name=hub&token=bad.token&hwid=device-hash-a");
   assert(r.data.ok === false, "forged token rejected");
 

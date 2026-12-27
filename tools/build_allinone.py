@@ -17,19 +17,20 @@ SRC_DIR = os.path.join(ROOT, "scripts")
 OUT_PATH = os.path.join(ROOT, "dist", "StOriel_AllInOne.lua")
 
 # (文件名, 成功后必须出现的全局表名)
+# 抓包器 Probe/Focus 单独使用, 不并进主脚本
 PARTS = [
     ("StOriel_Stealth.lua", "StOrielStealth"),
     ("StOriel_Hub.lua",     "StOrielHub"),
-    ("StOriel_Probe.lua",   "StOrielProbe"),
 ]
 
 HEADER = """--[[
-    xloy AllInOne v2 · 圣奥里 (StOriel) 三件套合并脚本 (单次粘贴 / 单次 loadstring)
-    内置顺序: Stealth v5 (反作弊绕过) → Hub v7 (功能面板) → Probe v8 (抓包器)
+    xloy AllInOne v3 · 圣奥里 (StOriel) 主脚本合并版 (单次粘贴 / 单次 loadstring)
+    内置顺序: Stealth v6 (反作弊绕过) → Hub v8 (功能面板); 抓包器 Probe/Focus 单独使用
     用法: 整段粘贴执行; 或 loadstring(game:HttpGet(".../dist/StOriel_AllInOne.lua"))()
-    三段各自 pcall 包裹: 一段报错不拖死其余两段, 重跑先按栈顶到底卸旧三件套, 不叠 hook
-    结束提示: "[AllInOne] 脚本加载成功" 或 "[AllInOne] 脚本加载失败 | Stealth=.. Hub=.. Probe=.."
-    卸载: getgenv().StOrielProbe.destroy() / getgenv().StOrielHub.destroy() / getgenv().StOrielStealth.destroy()
+    两段各自 pcall 包裹: 一段报错不拖死另一段, 重跑先按栈顶到底卸旧实例, 不叠 hook
+    结束提示: "[AllInOne] 脚本加载成功" 或 "[AllInOne] 脚本加载失败 | Stealth=.. Hub=.."
+    卸载: getgenv().StOrielHub.destroy() / getgenv().StOrielStealth.destroy()
+    抓包器: scripts/StOriel_Probe.lua、scripts/StOriel_Focus.lua 单独执行, 不包含在本文件内
     本文件由 tools/build_allinone.py 自动生成, 改代码请改 scripts/ 下对应文件后重新生成
 ]]
 """
@@ -46,7 +47,7 @@ end
 -- 重跑先卸旧三件套: Probe → Hub → Stealth (按 hook 栈从上往下, 防止 __namecall 链越叠越长)
 do
     local g = __upG()
-    for _, tag in ipairs({ "StOrielProbe", "StOrielHub", "StOrielStealth" }) do
+    for _, tag in ipairs({ "StOrielHub", "StOrielStealth" }) do
         local api = g[tag] or rawget(_G, tag)
         if type(api) == "table" and type(api.destroy) == "function" then
             pcall(api.destroy)
@@ -73,18 +74,17 @@ end
 
 local __s1 = __desc(__ok1, __err1, "StOrielStealth")
 local __s2 = __desc(__ok2, __err2, "StOrielHub")
-local __s3 = __desc(__ok3, __err3, "StOrielProbe")
-local __all = (__s1 == "OK") and (__s2 == "OK") and (__s3 == "OK")
+local __all = (__s1 == "OK") and (__s2 == "OK")
 
 _G.StOrielAllInOne = {
     ok = __all,
-    stealth = __s1, hub = __s2, probe = __s3,
+    stealth = __s1, hub = __s2,
 }
 
 if __all then
-    print("[AllInOne] 脚本加载成功 | Stealth=" .. __s1 .. " | Hub=" .. __s2 .. " | Probe=" .. __s3)
+    print("[AllInOne] 脚本加载成功 | Stealth=" .. __s1 .. " | Hub=" .. __s2)
 else
-    warn("[AllInOne] 脚本加载失败 | Stealth=" .. __s1 .. " | Hub=" .. __s2 .. " | Probe=" .. __s3)
+    warn("[AllInOne] 脚本加载失败 | Stealth=" .. __s1 .. " | Hub=" .. __s2)
 end
 """
 

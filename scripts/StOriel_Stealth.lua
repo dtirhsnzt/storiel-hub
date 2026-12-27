@@ -1,5 +1,5 @@
 --[[
-    StOriel Stealth v5 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
+    StOriel Stealth v6 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
     运行环境: 任意 Roblox Lua 执行器; 与 StOriel_Hub 可同时运行 (namecall 链式叠加)
     建议加载顺序: 先 Stealth, 再 Hub, 最后 Probe(可选) —— 卸载 Hub 时 Hook 会回落到 Stealth
 
@@ -16,6 +16,8 @@
     v5 修复: 装 hook 前先确认 __namecall 真是函数(否则拒绝安装, 走 hookmetamethod 兜底, 避免旧值
              nil 导致全游戏方法调用返回 nil); 传送链步数封顶 60 段; 告警文本递归两层; Unreliable
              事件不再用 IsA 过滤; 告警关 Hub 只改布尔开关; 传送链中止可恢复
+    v6 修复: setStaminaOrFood / ragdoll / starving / tired 限频从 0.3~0.8s 放宽到 0.05s,
+             允许 Hub 的 10Hz 体力锁/防布娃娃回写通过(之前被限频吞掉导致体力锁 100 仍往下掉)
     卸载: _G.StOrielStealth.destroy()
 ]]
 
@@ -81,14 +83,15 @@ local CFG = {
         bullet           = 0.12,
         damage           = 0.10,
         charRot          = 0.05,
-        setStaminaOrFood = 0.80,
+        -- 体力/饥饿锁与防布娃娃由 Hub 每 0.1s 回写, 这里必须放行 10Hz 否则锁 100 会往下掉
+        setStaminaOrFood = 0.05,
         questCompleted   = 0.50,
         questFastTravel  = 0.80,
         equipItem        = 0.25,
         modifyInventory  = 0.40,
-        ragdoll          = 0.30,
-        starving         = 0.40,
-        tired            = 0.40,
+        ragdoll          = 0.05,
+        starving         = 0.05,
+        tired            = 0.05,
         -- handcuff 是 PlayerFunc.InvokeServer, 这里只限 FireServer, 不列
         vehicle          = 0.08,
     },
@@ -625,6 +628,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Stealth] 就绪 v5 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
+print(string.format("[Stealth] 就绪 v6 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
     tostring(hookOK), STAT.hookMode, scanCount, tostring(GA ~= nil),
     CFG.tpChain and "开" or "关", tostring(STAT.rulesTouched), STAT.scriptsOff))

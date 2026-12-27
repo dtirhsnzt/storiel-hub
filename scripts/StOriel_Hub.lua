@@ -1,5 +1,5 @@
 --[[
-    StOriel Hub v7 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v9 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -7,6 +7,9 @@
              不再被 crackOnce 清零(支持强制参数); 一键买齐三件工具真正能连买(force 放行冷却/开商店
              节流 + 购买轮询确认); gate 冷却表弱键防实例泄漏; World.Buildings 扫描 3s 缓存;
              防 AFK 间隔改固定时间戳; 通缉清零点数 0 保护; 销毁后长任务立即停手
+    v8 变更: 抓包器(Probe/Focus)拆出主脚本, 监控页不再内置远程加载入口; 主脚本只保留功能面板
+    v9 新增: 移动/基础页签 —— 移速修改 / 跳跃力强化 / 无限跳 / 飞行(多端控向) / 穿墙 Noclip / 全亮 Fullbright,
+             关闭或卸载时自动还原, 不残留 BodyVelocity / CanCollide / Lighting 改动
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -63,6 +66,9 @@ local CFG = {
     afkGapMax    = 12,     -- 上限(秒)
     afkRadius    = 6,      -- 防 AFK 位移半径(studs)
     promptTTL    = 1.00,   -- ProximityPrompt 缓存重建间隔(秒), 全量扫 World 太费, 1s 兼顾动态出现
+    walkSpeed    = 55,     -- 移速修改默认值
+    jumpPower    = 110,    -- 跳跃力强化默认值
+    flySpeed     = 60,     -- 飞行速度默认值
     savePath     = "StOrielHub_cfg.json",
     logCap       = 300,
 }
@@ -104,6 +110,13 @@ local S = {
     autoFlee     = false,
     autoPause    = false,
     afkMove      = false,
+    -- 移动 / 基础 (v9)
+    speed        = false,
+    jumpHack     = false,
+    infJump      = false,
+    fly          = false,
+    noclip       = false,
+    fullbright   = false,
 }
 
 -- 数据缓存 (AccessData)
@@ -1248,6 +1261,7 @@ EMAPI = {
     destroy = function()
         running = false
         CRACK.buying = false
+        pcall(cleanupMovement)
         unHook()
         for _, c in ipairs(hubConns) do pcall(function() c:Disconnect() end) end
         hubConns = {}
@@ -1277,6 +1291,135 @@ local lastLoopWarn, lastCrackWarn = 0, 0
 local aimTarget = nil
 local fpsFrames, fpsValue, fpsAt = 0, 0, os.clock()
 
+-- ================= 移动 / 基础功能状态 =================
+local flyBV, flyHum = nil, nil
+local noclipSaved = {}      -- [BasePart] = 原 CanCollide
+local lightSaved = nil      -- 全亮前的 Lighting 原值
+local walkDirty, jumpDirty = false, false
+
+local function stopFly()
+    if flyBV then pcall(function() flyBV:Destroy() end) end
+    flyBV = nil
+    if flyHum then
+        pcall(function()
+            if flyHum.Parent then flyHum.PlatformStand = false end
+        end)
+    end
+    flyHum = nil
+end
+
+local function updateFly(dt)
+    if not S.fly then
+        if flyBV or flyHum then stopFly() end
+        return
+    end
+    local c = getChar()
+    local root = c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head"))
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not root or not hum or hum.Health <= 0 then
+        stopFly()
+        return
+    end
+    if not flyBV or flyBV.Parent ~= root then
+        if flyBV then pcall(function() flyBV:Destroy() end) end
+        flyBV = Instance.new("BodyVelocity")
+        flyBV.Name = "xloyFly"
+        flyBV.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+        flyBV.Velocity = Vector3.new(0, 0, 0)
+        flyBV.Parent = root
+        flyHum = hum
+        pcall(function() hum.PlatformStand = true end)
+    end
+    flyHum = hum
+    local speed = tonumber(CFG.flySpeed) or 60
+    if speed < 5 then speed = 5 end
+    local cam = WS.CurrentCamera
+    local look = (cam and cam.CFrame.LookVector) or Vector3.new(0, 1, 0)
+    local right = (cam and cam.CFrame.RightVector) or Vector3.new(1, 0, 0)
+    local v = look * speed
+    local keyed = false
+    if UIS:IsKeyDown(Enum.KeyCode.W) then v = look * speed; keyed = true end
+    if UIS:IsKeyDown(Enum.KeyCode.S) then v = -look * speed; keyed = true end
+    if UIS:IsKeyDown(Enum.KeyCode.A) then v = v - right * speed; keyed = true end
+    if UIS:IsKeyDown(Enum.KeyCode.D) then v = v + right * speed; keyed = true end
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then v = v + Vector3.new(0, speed, 0); keyed = true end
+    if UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.LeftControl) then
+        v = v - Vector3.new(0, speed, 0)
+        keyed = true
+    end
+    if not keyed then v = look * speed end   -- 手机端: 朝镜头方向飞, 转镜头即可转向
+    flyBV.Velocity = v
+end
+
+local function restoreNoclip()
+    for part, can in pairs(noclipSaved) do
+        pcall(function()
+            if part.Parent then part.CanCollide = can end
+        end)
+    end
+    noclipSaved = {}
+end
+
+local function updateNoclip(c)
+    if S.noclip then
+        for _, d in ipairs(c:GetDescendants()) do
+            if d:IsA("BasePart") then
+                if noclipSaved[d] == nil then noclipSaved[d] = d.CanCollide end
+                if d.CanCollide then d.CanCollide = false end
+            end
+        end
+    elseif next(noclipSaved) then
+        restoreNoclip()
+    end
+end
+
+local function updateLight()
+    local L = game:GetService("Lighting")
+    if S.fullbright then
+        if not lightSaved then
+            lightSaved = {
+                brightness = L.Brightness,
+                globalShadows = L.GlobalShadows,
+                fogEnd = L.FogEnd,
+                ambient = L.Ambient,
+                outdoorAmbient = L.OutdoorAmbient,
+            }
+        end
+        if L.Brightness < 3 then L.Brightness = 3 end
+        if L.GlobalShadows then L.GlobalShadows = false end
+        if L.FogEnd < 1e5 then L.FogEnd = 1e6 end
+        L.Ambient = Color3.fromRGB(180, 180, 180)
+        L.OutdoorAmbient = Color3.fromRGB(180, 180, 180)
+    elseif lightSaved then
+        local sv = lightSaved
+        lightSaved = nil
+        pcall(function()
+            L.Brightness = sv.brightness
+            L.GlobalShadows = sv.globalShadows
+            L.FogEnd = sv.fogEnd
+            L.Ambient = sv.ambient
+            L.OutdoorAmbient = sv.outdoorAmbient
+        end)
+    end
+end
+
+local function cleanupMovement()
+    stopFly()
+    restoreNoclip()
+    local c = getChar()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function()
+            if S.speed then hum.WalkSpeed = 16 end
+            if S.jumpHack then hum.JumpPower = 50 end
+        end)
+    end
+    if lightSaved then
+        S.fullbright = false
+        updateLight()
+    end
+end
+
 task.spawn(function()
     while running do
         task.wait(CFG.tick)
@@ -1284,6 +1427,32 @@ task.spawn(function()
             local c, root = getChar(), getRoot()
             if not c or not root then return end
             local rp = root.Position
+
+            -- 移速 / 跳跃力 / 穿墙 / 全亮
+            local hum = c:FindFirstChildOfClass("Humanoid")
+            if hum then
+                if S.speed then
+                    local want = tonumber(CFG.walkSpeed) or 55
+                    if want < 8 then want = 8 end
+                    if hum.WalkSpeed ~= want then hum.WalkSpeed = want end
+                    walkDirty = true
+                elseif walkDirty then
+                    if hum.WalkSpeed ~= 16 then hum.WalkSpeed = 16 end
+                    walkDirty = false
+                end
+                if S.jumpHack then
+                    local jp = tonumber(CFG.jumpPower) or 110
+                    if jp < 20 then jp = 20 end
+                    if not hum.UseJumpPower then pcall(function() hum.UseJumpPower = true end) end
+                    if hum.JumpPower ~= jp then hum.JumpPower = jp end
+                    jumpDirty = true
+                elseif jumpDirty then
+                    if hum.JumpPower ~= 50 then hum.JumpPower = 50 end
+                    jumpDirty = false
+                end
+            end
+            updateNoclip(c)
+            updateLight()
 
             -- 体力 / 饥饿锁
             if S.stamina then
@@ -1512,8 +1681,9 @@ task.spawn(function()
 end)
 
 -- 相机跟随 (自动瞄准)
-hubConns[#hubConns + 1] = RunService.RenderStepped:Connect(function()
+hubConns[#hubConns + 1] = RunService.RenderStepped:Connect(function(dt)
     fpsFrames = fpsFrames + 1
+    if running then pcall(updateFly, dt or (1 / 60)) end
     if not running or not S.autoAim or not aimTarget then return end
     local cam = WS.CurrentCamera
     local head = aimTarget.head
@@ -1521,6 +1691,16 @@ hubConns[#hubConns + 1] = RunService.RenderStepped:Connect(function()
         pcall(function()
             cam.CFrame = CFrame.lookAt(cam.CFrame.Position, head.Position)
         end)
+    end
+end)
+
+-- 无限跳
+hubConns[#hubConns + 1] = UIS.JumpRequest:Connect(function()
+    if not running or not S.infJump then return end
+    local c = getChar()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health > 0 then
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
     end
 end)
 
@@ -1661,7 +1841,7 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
-Window:Tag({ Title = "v7", Color = "ElementBackground" })
+Window:Tag({ Title = "v9", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -1712,6 +1892,38 @@ addToggle(secStatus, "stamina", "体力 / 饥饿 锁 100", "setStaminaOrFood 每
 addToggle(secStatus, "antiRagdoll", "防布娃娃 / 防饿 / 防累", "ragdoll false + starving false + tired false")
 addToggle(secStatus, "blockDamage", "拦截本机 takeDamage / ragdoll", "hook __namecall, 只拦 PlayerEvent")
 addToggle(secStatus, "autoEat", "自动吃 (Food < " .. CFG.eatBelow .. ")", "modifyInventory removeById=" .. CFG.foodId)
+
+-- ---------- 移动 / 基础 (v9) ----------
+local tabMove = Window:Tab({ Title = "移动", Icon = "move" })
+local secMove = tabMove:Section({ Title = "移动", Box = true, BoxBorder = true, Opened = true })
+addToggle(secMove, "speed", "移速修改", "每 0.1s 写入 Humanoid.WalkSpeed, 关闭恢复 16")
+secMove:Slider({
+    Title = "移速数值",
+    Desc = "当前 " .. CFG.walkSpeed,
+    Value = { Min = 16, Max = 300, Default = CFG.walkSpeed },
+    Step = 1,
+    Callback = function(v) CFG.walkSpeed = v end,
+})
+addToggle(secMove, "jumpHack", "跳跃力强化", "写入 Humanoid.JumpPower, 关闭恢复 50")
+secMove:Slider({
+    Title = "跳跃力",
+    Desc = "当前 " .. CFG.jumpPower,
+    Value = { Min = 50, Max = 500, Default = CFG.jumpPower },
+    Step = 5,
+    Callback = function(v) CFG.jumpPower = v end,
+})
+addToggle(secMove, "infJump", "无限跳", "按跳跃键持续起跳")
+addToggle(secMove, "fly", "飞行", "朝镜头方向飞; 手机转镜头转向, PC 用 WASD / Space / Shift 控向")
+secMove:Slider({
+    Title = "飞行速度",
+    Desc = "当前 " .. CFG.flySpeed,
+    Value = { Min = 10, Max = 300, Default = CFG.flySpeed },
+    Step = 5,
+    Callback = function(v) CFG.flySpeed = v end,
+})
+addToggle(secMove, "noclip", "穿墙 (Noclip)", "角色部件 CanCollide=false, 关闭自动恢复")
+local secEnv = tabMove:Section({ Title = "环境", Box = true, BoxBorder = true, Opened = true })
+addToggle(secEnv, "fullbright", "全亮 (Fullbright)", "本地改 Lighting 亮度/阴影/雾, 关闭恢复")
 
 -- ---------- 刷钱 ----------
 local tabMoney = Window:Tab({ Title = "刷钱", Icon = "coins" })
@@ -2188,40 +2400,10 @@ secMon:Button({
         notify("日志", "已清空")
     end,
 })
-local RAW_BASE = "https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/"
-secMon:Button({
-    Title = "远程加载 Probe 抓包器 (全量)", Icon = "download",
-    Callback = function()
-        local ok, err = pcall(function()
-            local g = type(getgenv) == "function" and getgenv() or _G
-            if type(g.StOrielProbe) == "table" and type(g.StOrielProbe.destroy) == "function" then
-                pcall(g.StOrielProbe.destroy)
-            end
-            loadstring(game:HttpGet(RAW_BASE .. "StOriel_Probe.lua"))()
-            local gg = type(getgenv) == "function" and getgenv() or _G
-            if not (gg.StOrielProbe or rawget(_G, "StOrielProbe")) then
-                error("脚本已执行但没产出 StOrielProbe(可能没进游戏/源码不对)")
-            end
-        end)
-        notify("Probe", ok and "已加载, 屏幕出现 ● PROBE 胶囊" or ("失败: " .. tostring(err)))
-    end,
-})
-secMon:Button({
-    Title = "远程加载 Focus 定向抓包器 (新功能)", Icon = "crosshair",
-    Callback = function()
-        local ok, err = pcall(function()
-            local g = type(getgenv) == "function" and getgenv() or _G
-            if type(g.StOrielFocus) == "table" and type(g.StOrielFocus.destroy) == "function" then
-                pcall(g.StOrielFocus.destroy)
-            end
-            loadstring(game:HttpGet(RAW_BASE .. "StOriel_Focus.lua"))()
-            local gg = type(getgenv) == "function" and getgenv() or _G
-            if not (gg.StOrielFocus or rawget(_G, "StOrielFocus")) then
-                error("脚本已执行但没产出 StOrielFocus(可能没进游戏/源码不对)")
-            end
-        end)
-        notify("Focus", ok and "已加载, 屏幕出现 ◎ FOCUS 胶囊" or ("失败: " .. tostring(err)))
-    end,
+secMon:Paragraph({
+    Title = "抓包器单独使用",
+    Desc = "Probe / Focus 抓包器已拆成独立脚本, 不在主脚本里, 也不会随主脚本加载; 需要抓新协议时单独执行抓包脚本即可。",
+    Icon = "solar:info-circle-bold",
 })
 
 local secManual = tabMon:Section({ Title = "手动调用台", Box = true, BoxBorder = true, Opened = false })
@@ -2361,7 +2543,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy v7",
+    Title = "xloy v9",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -2441,4 +2623,4 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v7, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v9, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))

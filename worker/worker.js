@@ -4,7 +4,7 @@
 //
 // 客户端接口 (始终 HTTP 200 + JSON, 方便 game:HttpGet 兜底):
 //   GET/POST /login   { key, hwid }          -> { ok, token, exp, plan } | { ok:false, error }
-//   GET/POST /script  { name, token }        -> { ok, name, code } | { ok:false, error }
+//   GET/POST /script  { name, token, hwid }  -> { ok, name, version, code } | { ok:false, error }  (name 仅 stealth/hub)
 // 管理接口 (需请求头 x-admin-secret: <ADMIN_SECRET>):
 //   POST /admin/genkey      { days=30, count=1, plan="pro" }
 //   POST /admin/revoke      { key, ban=true }
@@ -17,7 +17,7 @@ import { BUNDLE, META } from "./bundle.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const SCRIPT_NAMES = new Set(["stealth", "hub", "probe", "focus"]);
+const SCRIPT_NAMES = new Set(["stealth", "hub"]); // 抓包器(probe/focus)单独分发, 不走授权下发
 const TOKEN_TTL = 12 * 3600; // 秒
 const KEY_RE = /^[A-Z0-9-]{8,64}$/;
 

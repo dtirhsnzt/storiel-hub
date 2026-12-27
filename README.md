@@ -104,7 +104,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/<USER>/<REPO>/main/di
 ```
 
 三段各自 `pcall`，一段挂了不影响其余两段；重跑时会先按 Probe → Hub → Stealth 卸掉旧实例，不会叠 hook。
-唯一全局记录：`getgenv().StOrielAllInOne = { ok, stealth, hub, probe }`。
+唯一全局记录：`getgenv().StOrielAllInOne = { ok, stealth, hub }`。
 
 ## Loader 面板
 
@@ -201,11 +201,11 @@ git add . && git commit -m "update scripts" && git push
 | 文件 | 版本 | 备注 |
 |---|---|---|
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
-| `StOriel_Stealth.lua` | v5 | 两级告警确认、名字规则收紧+放行名单、链式传送（单次≤60 段）、GameRules 全字段降级；hook 安装前校验 + 兜底、告警文本两层递归、Unreliable 事件直接挂 |
-| `StOriel_Hub.lua` | v7 | v6 全部功能 + 修复：hook 安装校验/兜底、破解冷却不再被手动执行清零、一键买齐三件工具可连买、World.Buildings 扫描缓存、防 AFK 固定间隔、冷却表弱键、主循环/破解循环报错节流、工具冷却定期清理、Prompt 缓存 1s、启动失败应急出口 |
+| `StOriel_Stealth.lua` | v6 | v5 + 修复 setStaminaOrFood/ragdoll/starving/tired 限频（0.05s），体力锁 100 不再被限频吞掉往下掉 |
+| `StOriel_Hub.lua` | v9 | 新增「移动」页签：移速修改 / 跳跃力强化 / 无限跳 / 飞行 / 穿墙 Noclip / 全亮 Fullbright，关闭或卸载自动还原；去掉监控页抓包器入口（抓包器单独使用）；其余同 v7/v8 |
 | `StOriel_Focus.lua` | v2 | 只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote；不再用 checkcaller 漏掉执行器线程调用（Hub 按钮能抓到）；RET 统一入缓冲；分块写失败不重复；启动失败应急出口 |
 | `StOriel_Probe.lua` | v8 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退；完整 label 精确判定、分块失败续写、hook 兜底、启动失败应急出口 |
-| `StOriel_AllInOne.lua` | v2 | Stealth v5 + Hub v7 + Probe v8，三段 pcall 合并、明确成功/失败提示 |
+| `StOriel_AllInOne.lua` | v3 | Stealth v6 + Hub v8 两段合并（不含抓包器） |
 
 ## 许可
 

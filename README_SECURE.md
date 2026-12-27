@@ -3,11 +3,11 @@
 这套东西解决三件事：
 
 1. **源码不公开**：明文 `.lua` 留在私有仓库/你本机，公开出去的只有小型授权加载器和混淆成品。
-2. **混淆打包**：`tools/build_secure.py` 把 `scripts/` 四个脚本逐个混淆成 `secure_dist/`，并生成 Worker 用的 `worker/bundle.js`。
+2. **混淆打包**：`tools/build_secure.py` 把主脚本 Stealth + Hub 逐个混淆成 `secure_dist/`，并生成 Worker 用的 `worker/bundle.js`（抓包器 Probe/Focus 单独使用，不进主脚本/Worker 下发包）。
 3. **卡密 + 设备绑定 + 可封禁**：客户端不直接拿脚本，而是用卡密向 Cloudflare Worker 换短期 token，再由 Worker 下发对应的混淆脚本；封禁/过期/换设备立即生效。
 
 ```
-客户端(手机)                  Cloudflare Worker (worker/worker.js)         KV
+客户端(手机, 仅 Stealth+Hub)   Cloudflare Worker (worker/worker.js)         KV
 SecureLoader  --卡密+设备-->  /login  校验卡密/绑定设备/发 token  ----->  lic:<sha256(key)>
               <--token---
 SecureLoader  --token+名字--> /script 验签/复查卡密状态/取 bundle  ---->  lic:<sha256(key)>
@@ -31,7 +31,7 @@ tools/
 ├── obfuscate.py                内置基础混淆 (XOR + base64 + 自解码壳)
 ├── build_secure.py             生成 secure_dist/ + worker/bundle.js
 └── license_admin.py            卡密管理 CLI (生成/封禁/重置设备/查询)
-secure_dist/                    生成的四个混淆脚本 + manifest.json
+secure_dist/                    生成的两个主脚本混淆产物(Stealth/Hub) + manifest.json
 ```
 
 ---
@@ -60,7 +60,7 @@ npx wrangler deploy
 浏览器打开 `.../health` 应返回：
 
 ```json
-{"ok":true,"service":"xloy-license","files":["stealth","hub","probe","focus"],"kv":true,"tokenSecret":true}
+{"ok":true,"service":"xloy-license","files":["stealth","hub"],"kv":true,"tokenSecret":true}
 ```
 
 > 不想用 wrangler？也可以在 Cloudflare 控制台 Workers & Pages → Create → 把 `worker.js` 和 `bundle.js` 内容贴进去（Worker 支持多文件上传时），绑定 KV 为 `LIC_KV`，再在 Settings → Variables and Secrets 里加 `TOKEN_SECRET` / `ADMIN_SECRET`。
@@ -165,7 +165,7 @@ XLOY_OBFUSCATOR_CMD='/path/to/your-obfuscator {in} {out}' python3 tools/build_se
 | 路径 | 参数 | 返回 |
 |---|---|---|
 | `/login` GET/POST | `key`, `hwid` | `{ok, token, exp, plan}` 或 `{ok:false, error}` |
-| `/script` GET/POST | `name`=stealth/hub/probe/focus, `token`（或 `Authorization: Bearer`）, `hwid`（同一设备标识） | `{ok, name, code, version}` 或 `{ok:false, error}` |
+| `/script` GET/POST | `name`=stealth/hub, `token`（或 `Authorization: Bearer`）, `hwid`（同一设备标识） | `{ok, name, code, version}` 或 `{ok:false, error}` |
 
 管理接口（请求头 `x-admin-secret: <ADMIN_SECRET>`）：
 
