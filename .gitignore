@@ -1,6 +1,10 @@
-__pycache__/
-*.pyc
+# 本地依赖 / 部署临时产物（不要提交）
+node_modules/
+.wrangler/
+.dev.vars
 *.log
-抓包数据/
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
+抓包数据/

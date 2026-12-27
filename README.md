@@ -29,6 +29,13 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 .
 ├── loader/
 │   └── StOriel_Loader.lua      xloy Loader v4（WindUI 窗口，标题 xloy）
+├── secure_loader/
+│   └── StOriel_SecureLoader.lua  xloy 授权加载器 v1（卡密 + 设备绑定 + Worker 下发混淆脚本）
+├── worker/
+│   ├── worker.js               Cloudflare Worker（/login /script /admin/*）
+│   ├── bundle.js               自动生成的混淆脚本包（build_secure.py）
+│   ├── wrangler.toml / package.json / test_local.mjs
+├── secure_dist/                build_secure.py 生成的混淆产物 + manifest.json
 ├── scripts/
 │   ├── StOriel_Stealth.lua     反作弊绕过层 v5
 │   ├── StOriel_Hub.lua         功能面板 v7（WindUI，扩展版）
@@ -37,13 +44,25 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
 ├── tools/
-│   └── build_allinone.py       重新生成 dist（Python 3，无第三方依赖）
+│   ├── build_allinone.py       重新生成 dist（Python 3，无第三方依赖）
+│   ├── build_secure.py         混淆打包 scripts → secure_dist + worker/bundle.js
+│   ├── obfuscate.py            内置 XOR+base64 自解码打包器
+│   └── license_admin.py        卡密管理 CLI（生成/封禁/重置设备/列表）
 ├── tools/github-workflow-build.yml   GitHub Actions 模板（复制到 .github/workflows/build.yml 启用）
 ├── bootstrap.lua               一行启动模板
 └── LICENSE                     MIT
 ```
 
-## 用法一：Loader（推荐）
+## 源码保护（卡密 + 设备绑定 + 远程下发混淆脚本）
+
+公开仓库只放 `secure_loader/StOriel_SecureLoader.lua`，源码留在私有仓库/本机；客户端用卡密向 Cloudflare Worker 登录，Worker 验证后只下发 `secure_dist/` 的混淆脚本。
+完整部署与使用步骤见 **[README_SECURE.md](README_SECURE.md)**（部署 Worker → 生成卡密 → 改 `CFG.api` → 发布）。
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/<你的公开仓库>/main/secure_loader/StOriel_SecureLoader.lua"))()
+```
+
+## 用法一：Loader（本地/开发用）
 
 先把这个仓库上传到 GitHub（见下方「上传步骤」），然后在手机 / PC 执行器里粘 `bootstrap.lua` 那两行（把 `<USER>/<REPO>` 换成你的用户名和仓库名）：
 

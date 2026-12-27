@@ -1,0 +1,8 @@
+{
+  "name": "xloy-license-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test_local.mjs"
+  }
+}
