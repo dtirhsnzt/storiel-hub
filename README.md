@@ -202,9 +202,9 @@ git add . && git commit -m "update scripts" && git push
 |---|---|---|
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
 | `StOriel_Stealth.lua` | v6 | v5 + 修复 setStaminaOrFood/ragdoll/starving/tired 限频（0.05s），体力锁 100 不再被限频吞掉往下掉 |
-| `StOriel_Hub.lua` | v9 | 新增「移动」页签：移速修改 / 跳跃力强化 / 无限跳 / 飞行 / 穿墙 Noclip / 全亮 Fullbright，关闭或卸载自动还原；去掉监控页抓包器入口（抓包器单独使用）；其余同 v7/v8 |
-| `StOriel_Focus.lua` | v4 | 只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote；自动排除已抓过/重复形状（同 key 同形状最多 3 条）+ HandshakeSystem 噪声；启动自动加载 Stealth |
-| `StOriel_Probe.lua` | v10 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退；已知 verb 首次只记基线不写文件（旧数据自动排除），只有形状变了才写 `[SHAPE]`；排除 HandshakeSystem 噪声 + 自动加载 Stealth |
+| `StOriel_Hub.lua` | v10 | 按 21:54 实测抓包修正：autoFire 发 `bullet{weaponName,posDestroyX,pos}` + `damage{target,bodyParts,shotCode,damageFactor,pos}`；其余同 v9（移动页签/抓包分离/v7-v8 全部功能） |
+| `StOriel_Focus.lua` | v5 | FOCUS 只留未确认项（wantedPointsReason / takeDamage / hideCharacterLocation / handcuff / hackingMinigame）+ ChangeMoney + 新 verb/remote；新增已抓 verb 进排除表；其余同 v4 |
+| `StOriel_Probe.lua` | v11 | 与 v10 相同 + 把 21:39~21:54 新抓到的 platform/focusCamera/stopRefuel/getTrackedPrompts/firstTimeSpawn/stopRespawnCharacter/sit/refuel 加入排除表 |
 | `StOriel_AllInOne.lua` | v3 | Stealth v6 + Hub v8 两段合并（不含抓包器） |
 
 ## 许可

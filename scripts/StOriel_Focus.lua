@@ -1,5 +1,5 @@
 --[[
-    StOriel Focus v4 · 圣奥里 (StOriel) 定向抓包器（只抓新功能还缺的协议，自带反作弊绕过，自动排除旧数据）
+    StOriel Focus v5 · 圣奥里 (StOriel) 定向抓包器（只抓新功能还缺的协议，自带反作弊绕过，自动排除旧数据）
     已抓过的 verb 不再记录；只记三类:
       1) ChangeMoney 整条 remote 的所有调用            (商店 / 买卖: 至今 0 条调用)
       2) FOCUS 表内的 verb 全参数样本                  (v7 新功能用到的已知 verb:
@@ -114,12 +114,14 @@ local KNOWN_VERBS = {
         "switchTrafficLights", "takeDamage", "tipLearned", "tired", "toolGrip", "train",
         "tweenServiceSet", "vehicle", "vehicleCollisionEmitters", "violation", "walkBlend",
         "wantedPointsReason", "ELS",
+        "platform", "focusCamera", "stopRefuel",
     },
     PlayerFunc = {
         "enterVehicle", "entranceOpenAndClose", "equipSpecialItem", "hackingMinigame",
         "handcuff", "hideCharacterLocation", "isPlayersVehicleBeingTowed",
         "isPlayersVehicleStolen", "miniGolf", "moveVehicleInsideOutside", "readData",
         "readTextFilterResult", "selectiveObjReplicaSystem", "talkToMission",
+        "getTrackedPrompts", "firstTimeSpawn", "stopRespawnCharacter", "sit", "refuel",
     },
     UnreliableEvent = { "charRot" },
 }
@@ -129,21 +131,15 @@ local KNOWN_NOISE = { "ReportGoogleAnalyticsEvent", "HandshakeSystem" }   -- 噪
 
 -- 本次要补的样本: 已知 verb 但参数需要实测确认（已抓过且确认过的不列）
 local FOCUS = {
+    -- 21:54 抓包已确认的 combatMode/bullet/damage/modifyInventory/propertyListener/vehicle/enterVehicle 已移出
     PlayerEvent = {
-        combatMode = true,          -- 战斗姿态 v6 新按钮
-        wantedPointsReason = true,  -- 自动清零通缉
-        bullet = true,              -- 自动开火
-        damage = true,              -- 自动瞄准命中
-        takeDamage = true,          -- 拦截伤害
-        modifyInventory = true,     -- 自动吃 / 弹药
-        propertyListener = true,    -- 补油 / 弹药同步
-        vehicle = true,             -- 档位锁
+        wantedPointsReason = true,  -- 自动清零通缉: 仍缺真实参数/符号
+        takeDamage = true,          -- 拦截伤害: 仍缺真实调用样本
     },
     PlayerFunc = {
-        hideCharacterLocation = true, -- 隐藏位置 v6 新按钮
-        handcuff = true,              -- 自动解铐
-        hackingMinigame = true,       -- ATM / 开门小游戏
-        enterVehicle = true,          -- 上载具
+        hideCharacterLocation = true, -- 隐藏位置: 仍缺参数格式
+        handcuff = true,              -- 自动解铐: 仍缺参数顺序
+        hackingMinigame = true,       -- ATM/小游戏结算: 仍缺
     },
 }
 
@@ -1004,6 +1000,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Focus] 就绪 v4(自动排除旧数据/重复形状), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
+print(string.format("[Focus] 就绪 v5(自动排除旧数据/重复形状), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
     tostring(hookOK), #evList,
     tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))), tostring(__stealthState)))

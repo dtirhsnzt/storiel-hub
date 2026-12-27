@@ -670,7 +670,7 @@ end)
 task.wait(0.25)
 local __ok2, __err2 = pcall(function()
 --[[
-    StOriel Hub v9 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v10 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -681,6 +681,11 @@ local __ok2, __err2 = pcall(function()
     v8 变更: 抓包器(Probe/Focus)拆出主脚本, 监控页不再内置远程加载入口; 主脚本只保留功能面板
     v9 新增: 移动/基础页签 —— 移速修改 / 跳跃力强化 / 无限跳 / 飞行(多端控向) / 穿墙 Noclip / 全亮 Fullbright,
              关闭或卸载时自动还原, 不残留 BodyVelocity / CanCollide / Lighting 改动
+    v10 修复(按 21:39~21:54 Focus 实测抓包):
+             bullet 去掉不存在的 plr 字段, 字段精确为 {weaponName, posDestroyX, pos};
+             自动开火补发真实 damage 结构 {target, bodyParts={{"Head",1}}, shotCode={原点,方向}, damageFactor=1.5, pos};
+             combatMode(bool) / modifyInventory / propertyListener(Fuel,数值) / enterVehicle(char,nil,seat) 确认与实测一致;
+             vehicle gearSpeed 实测为数值(如 30.25); Focus 把已确认的 verb 移出重点列表, 下次只抓剩余缺的
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -2247,16 +2252,26 @@ task.spawn(function()
                 end
             end
 
-            -- 自动开火 (实验, 参数按抓包 bullet 结构拼)
+            -- 自动开火: bullet 结构已按 21:54 实测抓包修正(无 plr 字段) + 补发真实 damage 命中包
             if S.autoFire and aimTarget and gate("fire", CFG.fireGap) then
                 local pos = aimTarget.head.Position
                 local weapon = currentWeaponName() or "Fist"
                 PE:FireServer("bullet", {
                     weaponName = weapon,
-                    plr = LP,
                     posDestroyX = pos.X,
                     pos = pos,
                 })
+                if aimTarget.plr then
+                    local rd = pos - rp
+                    if rd.Magnitude > 0.01 then rd = rd.Unit else rd = Vector3.new(0, 0, -1) end
+                    PE:FireServer("damage", {
+                        bodyParts = { { "Head", 1 } },
+                        shotCode = { rp, rd },
+                        damageFactor = 1.5,
+                        target = aimTarget.plr,
+                        pos = pos,
+                    })
+                end
             end
 
             -- 自动解铐
@@ -2512,7 +2527,7 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
-Window:Tag({ Title = "v9", Color = "ElementBackground" })
+Window:Tag({ Title = "v10", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -2770,7 +2785,7 @@ end
 local tabFight = Window:Tab({ Title = "战斗", Icon = "crosshair" })
 local secShoot = tabFight:Section({ Title = "射击 (实验项)", Box = true, BoxBorder = true, Opened = true })
 addToggle(secShoot, "autoAim", "自动瞄准 (相机+charRot)", "锁定最近人形; 偏了调 CFG.aimPitchFlip / aimYawFlip")
-addToggle(secShoot, "autoFire", "自动开火 (bullet)", "对最近目标发 bullet, 参数按抓包结构拼")
+addToggle(secShoot, "autoFire", "自动开火 (bullet + damage)", "已按实测参数发 bullet{weaponName,posDestroyX,pos} + damage{target,bodyParts,shotCode,damageFactor,pos}")
 
 secShoot:Input({
     Title = "开火距离", Value = tostring(CFG.fireRange),
@@ -2791,7 +2806,7 @@ secShoot:Button({
     end,
 })
 secShoot:Button({
-    Title = "通缉清零 (实验)", Icon = "shield-off",
+    Title = "通缉清零 (仍待抓包验证)", Icon = "shield-off",
     Callback = function()
         local pts = LIVE.wantedPts or 35
         PE:FireServer("wantedPointsReason", -math.abs(pts), "StOriel")
@@ -2808,8 +2823,8 @@ local secCuff = tabFight:Section({ Title = "被捕", Box = true, BoxBorder = tru
 addToggle(secCuff, "autoUncuff", "自动解铐", "每 1s InvokeServer(handcuff, LP, false)")
 
 local secVeh = tabFight:Section({ Title = "载具", Box = true, BoxBorder = true, Opened = true })
-addToggle(secVeh, "vehSpeed", "档位锁 121", "坐着时每 0.3s 发 vehicle gearSpeed 121")
-addToggle(secVeh, "vehFuel", "自动补油 (实验)", "发 propertyListener(Fuel, 100), 待抓包核对路径")
+addToggle(secVeh, "vehSpeed", "档位锁 (gearSpeed 数值)", "实测协议: vehicle gearSpeed <数值>, 默认 121, 可在下方改数值")
+addToggle(secVeh, "vehFuel", "自动补油", "实测协议: propertyListener(Fuel NumberValue, 100), 已核对路径 Workspace.Gameplay.Vehicles.*.Config.Fuel")
 secVeh:Input({
     Title = "档位锁数值 gearSpeed", Value = tostring(CFG.vehGear),
     Callback = function(v) CFG.vehGear = tonumber(v) or CFG.vehGear end,
@@ -3214,7 +3229,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy付费版 v9",
+    Title = "xloy付费版 v10",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -3294,7 +3309,7 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v9, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v10, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
 end)
 
 -- ================= 结果汇总: 明确提示成功 / 失败 =================

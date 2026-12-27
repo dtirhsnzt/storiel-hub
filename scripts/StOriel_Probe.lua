@@ -1,5 +1,5 @@
 --[[
-    StOriel Probe v10 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 自带反作弊绕过 · 自动排除旧数据
+    StOriel Probe v11 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 自带反作弊绕过 · 自动排除旧数据
     胶囊: 拖动移位; 单击 展开/收起 面板(带缩放动画); 面板右下角 ◢ 拖拽改大小
     抓取: ReplicatedStorage 下所有 RemoteEvent / RemoteFunction / UnreliableRemoteEvent
           出站(FireServer/InvokeServer) + 返回(InvokeServer -> RET) + 入站(OnClientEvent)
@@ -121,12 +121,16 @@ local KNOWN_VERBS = {
         "switchTrafficLights", "takeDamage", "tipLearned", "tired", "toolGrip", "train",
         "tweenServiceSet", "vehicle", "vehicleCollisionEmitters", "violation", "walkBlend",
         "wantedPointsReason", "ELS",
+        -- 12-27 21:39~21:54 实测补抓
+        "platform", "focusCamera", "stopRefuel",
     },
     PlayerFunc = {
         "enterVehicle", "entranceOpenAndClose", "equipSpecialItem", "hackingMinigame",
         "handcuff", "hideCharacterLocation", "isPlayersVehicleBeingTowed",
         "isPlayersVehicleStolen", "miniGolf", "moveVehicleInsideOutside", "readData",
         "readTextFilterResult", "selectiveObjReplicaSystem", "talkToMission",
+        -- 12-27 21:39~21:54 实测补抓
+        "getTrackedPrompts", "firstTimeSpawn", "stopRespawnCharacter", "sit", "refuel",
     },
     UnreliableEvent = { "charRot" },
 }
@@ -1176,6 +1180,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print("[Probe] 就绪 v10(含形状通道 + 自动 Stealth + 旧数据排除), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) .. 
+print("[Probe] 就绪 v11(含形状通道 + 自动 Stealth + 旧数据排除), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) .. 
     ", 文件=" .. tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))) ..
     ", 反作弊绕过=" .. tostring(__stealthState))
