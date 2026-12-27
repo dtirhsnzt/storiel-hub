@@ -1,0 +1,1998 @@
+--[[
+    StOriel Hub v5 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI
+    协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
+    运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
+    用法: 进游戏后整段粘贴执行; RightShift 开关窗口
+    卸载: _G.StOrielHub.destroy()
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("ReplicatedStorage")
+local WS = game:GetService("Workspace")
+local LP = Players.LocalPlayer
+
+-- 重复执行先卸上一份, 防止双循环 / 双 hook / 双面板
+if type(_G.StOrielHub) == "table" and type(_G.StOrielHub.destroy) == "function" then
+    pcall(_G.StOrielHub.destroy)
+end
+if type(getgenv) == "function" then
+    pcall(function()
+        local old = getgenv().StOrielHub
+        if type(old) == "table" and type(old.destroy) == "function" then old.destroy() end
+    end)
+end
+
+local Remote = RS:WaitForChild("Remote", 15)
+if not Remote then
+    warn("[StOriel] 没等到 ReplicatedStorage.Remote, 先进游戏再跑")
+    return
+end
+local PE = Remote:WaitForChild("PlayerEvent")
+local PF = Remote:WaitForChild("PlayerFunc")
+local UE = Remote:WaitForChild("UnreliableEvent")
+local AD = Remote:FindFirstChild("AccessData") or Remote:WaitForChild("AccessData", 8)
+local CM = Remote:FindFirstChild("ChangeMoney") or Remote:WaitForChild("ChangeMoney", 8)
+
+-- ================= 配置 =================
+
+local CFG = {
+    tick         = 0.10,
+    radius       = 14,     -- 自动交互距离
+    scanGap      = 0.30,   -- 提示扫描间隔
+    espColor     = Color3.fromRGB(0, 210, 255),
+    espRange     = 300,    -- 实体 ESP 距离上限
+    burst        = 3,      -- 每 tick 最多偷几个现金点
+    hitGap       = 0.20,   -- 同一目标交互冷却
+    eatBelow     = 30,     -- 食物低于此值自动吃
+    foodId       = 2,      -- 2=汉堡 3=甜甜圈
+    fireRange    = 120,
+    fireGap      = 0.20,
+    aimGap       = 0.10,
+    aimPitchFlip = false,
+    aimYawFlip   = false,
+    crackRange   = 15,     -- 破解类目标判定距离
+    promptTTL    = 0.50,   -- ProximityPrompt 缓存重建间隔(秒), 原版 0.3 全量扫太费
+    savePath     = "StOrielHub_cfg.json",
+    logCap       = 300,
+}
+
+-- 开关状态 (可持久化)
+local S = {
+    -- 生存
+    stamina      = false,
+    antiRagdoll  = false,
+    blockDamage  = false,
+    autoEat      = false,
+    -- 刷钱
+    autoInteract = false,
+    steal        = false,
+    autoHack     = false,
+    farm         = false,
+    esp          = false,
+    -- 破解 / 工具
+    crackAll     = false,
+    autoATM      = false,
+    autoCash     = false,
+    autoBuy      = false,
+    -- 战斗
+    autoAim      = false,
+    autoFire     = false,
+    autoUncuff   = false,
+    -- 载具
+    vehSpeed     = false,
+    vehFuel      = false,
+    -- 显示
+    playerESP    = false,
+    showHud      = true,
+    -- 监控
+    consoleLog   = false,
+}
+
+-- 数据缓存 (AccessData)
+local LIVE = { cash = "?", wanted = "?", food = nil, stamina = nil, wantedPts = nil }
+
+-- ================= 基础工具 =================
+
+local function getChar()
+    local c = LP.Character
+    if c and c:FindFirstChildOfClass("Humanoid") then
+        return c
+    end
+    return nil
+end
+
+local function getRoot()
+    local c = getChar()
+    if not c then return nil end
+    return c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head")
+end
+
+local function wpath(...)
+    local node = WS
+    for _, name in ipairs({...}) do
+        node = node and node:FindFirstChild(name)
+        if not node then return nil end
+    end
+    return node
+end
+
+local function getEntities()
+    return wpath("Gameplay", "Entities")
+end
+
+local cd = {}
+local function gate(key, gap)
+    local now = os.clock()
+    if now - (cd[key] or 0) < gap then return false end
+    cd[key] = now
+    return true
+end
+
+local function teleportTo(pos)
+    local c, root = getChar(), getRoot()
+    if not c or not root then return false end
+    local id = ((tonumber(c:GetAttribute("CharPivotToId")) or 0) + 1) % 100
+    pcall(function() c:SetAttribute("CharPivotToId", id) end)
+    PE:FireServer("charPivotTo", CFrame.new(pos + Vector3.new(0, 4, 0)), c, id)
+    return true
+end
+
+local function fireInteract(part)
+    PE:FireServer("interacted")
+    if part then
+        task.spawn(function()
+            pcall(function() PF:InvokeServer("talkToMission", part) end)
+        end)
+    end
+end
+
+-- 带冷却的交互
+local function tryInteract(part)
+    if not part then return false end
+    if not gate(part, CFG.hitGap) then return false end
+    fireInteract(part)
+    return true
+end
+
+-- ================= 场景扫描 =================
+
+local function startHackEntity()
+    local e = getEntities()
+    return e and e:FindFirstChild("StartHack")
+end
+
+local function rewardParts()
+    local out = {}
+    local e = getEntities()
+    local r = e and e:FindFirstChild("Reward")
+    if not r then return out end
+    for _, d in ipairs(r:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name == "_Interaction" then
+            out[#out + 1] = d
+        end
+    end
+    return out
+end
+
+local function atmModel()
+    return wpath("World", "Interactive", "ATM")
+end
+
+local function firstPartOf(node)
+    if not node then return nil end
+    if node:IsA("BasePart") then return node end
+    return node:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function firstPartNamed(node, name)
+    if not node then return nil end
+    for _, d in ipairs(node:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name == name then return d end
+    end
+    return nil
+end
+
+local promptCache, promptBuilt = {}, 0
+
+-- 重建提示缓存 (Gameplay + World 全量扫一次, 之后复用)
+local function rebuildPrompts()
+    local list = {}
+    local roots = { wpath("Gameplay"), wpath("World") }
+    for _, rt in ipairs(roots) do
+        if rt then
+            for _, d in ipairs(rt:GetDescendants()) do
+                if d:IsA("ProximityPrompt") then
+                    local p = d.Parent
+                    if p and p:IsA("BasePart") then
+                        list[#list + 1] = { part = p, prompt = d, action = d.ActionText }
+                    end
+                end
+            end
+        end
+    end
+    promptCache = list
+    promptBuilt = os.clock()
+end
+
+local function ensurePrompts(ttl)
+    if #promptCache == 0 or os.clock() - promptBuilt > (ttl or CFG.promptTTL) then
+        rebuildPrompts()
+    end
+end
+
+local function nearestPrompt(pos, radius)
+    ensurePrompts(CFG.promptTTL)
+    local best, bd = nil, radius
+    for _, e in ipairs(promptCache) do
+        local p, pr = e.part, e.prompt
+        if p.Parent and pr and pr.Parent and pr.Enabled then
+            local d = (p.Position - pos).Magnitude
+            if d < bd then
+                best, bd = e, d
+            end
+        end
+    end
+    return best
+end
+
+local function nearestSeat()
+    local vehicles = wpath("Gameplay", "Vehicles")
+    local root = getRoot()
+    if not vehicles or not root then return nil end
+    local best, bd = nil, math.huge
+    for _, d in ipairs(vehicles:GetDescendants()) do
+        if d:IsA("VehicleSeat") or d:IsA("Seat") then
+            local dist = (d.Position - root.Position).Magnitude
+            if dist < bd then
+                best, bd = d, dist
+            end
+        end
+    end
+    return best
+end
+
+local function findFuelValue()
+    local v = wpath("Gameplay", "Vehicles")
+    if not v then return nil end
+    for _, d in ipairs(v:GetDescendants()) do
+        if d:IsA("ValueBase") and d.Name == "Fuel" then return d end
+    end
+    return nil
+end
+
+-- 最近的人形目标 (Workspace.Characters 里的其他角色)
+local function findVictim(range)
+    local root = getRoot()
+    if not root then return nil end
+    local container = wpath("Characters")
+    local list = container and container:GetChildren() or {}
+    if #list == 0 then list = WS:GetChildren() end
+    local best, bd = nil, range
+    for _, m in ipairs(list) do
+        if m:IsA("Model") and m ~= LP.Character then
+            local hum = m:FindFirstChildOfClass("Humanoid")
+            local head = m:FindFirstChild("Head")
+            local plr = Players:GetPlayerFromCharacter(m)
+            if hum and head and hum.Health > 0 and (plr == nil or plr ~= LP) then
+                local d = (head.Position - root.Position).Magnitude
+                if d < bd then
+                    best = { model = m, head = head, hum = hum, plr = plr }
+                    bd = d
+                end
+            end
+        end
+    end
+    return best, bd
+end
+
+local function currentWeaponName()
+    local c = getChar()
+    if not c then return nil end
+    for _, d in ipairs(c:GetChildren()) do
+        if d:IsA("Tool") then return d.Name end
+    end
+    return nil
+end
+
+-- ================= 破解 / 工具 / 商店 =================
+
+local CRACK = {
+    lastCrack    = {},   -- [fullName] = os.clock()
+    noMoneyUntil = {},   -- [toolName] = os.clock()
+    cracked      = 0,
+    cash         = 0,
+    bought       = 0,
+    buyFail      = 0,
+    buying       = false,
+    lastBuyAt    = 0,
+    lastShopAt   = 0,
+    lastNotice   = "",
+}
+
+local function setNotice(t) CRACK.lastNotice = t end
+
+local function getPG()
+    return LP:FindFirstChild("PlayerGui")
+end
+
+-- 找工具: LP.Backpack → PlayerGui.Backpack → Character, 按名字大小写不敏感
+local function findTool(name)
+    if not name or name == "" then return nil end
+    local target = tostring(name):lower()
+    local pg = getPG()
+    local containers = {
+        LP:FindFirstChild("Backpack"),
+        pg and pg:FindFirstChild("Backpack"),
+        getChar(),
+    }
+    for _, cont in ipairs(containers) do
+        if cont then
+            for _, c in ipairs(cont:GetChildren()) do
+                if tostring(c.Name):lower() == target then return c end
+            end
+        end
+    end
+    return nil
+end
+
+local function equipTool(toolName)
+    local tool = findTool(toolName)
+    local c = getChar()
+    if not tool or not c then return false end
+    if tool.Parent == c then return true end
+    pcall(function() PE:FireServer("equipItem", c, tool) end)
+    return true
+end
+
+-- 触发 UI 按钮: firesignal → getconnections → firetouchtransmitter
+local function fireBtn(btn)
+    if not btn then return false end
+    if type(firesignal) == "function" then
+        if pcall(firesignal, btn.MouseButton1Click) then return true end
+    end
+    if type(getconnections) == "function" then
+        local ok, conns = pcall(getconnections, btn.MouseButton1Click)
+        if ok and type(conns) == "table" and #conns > 0 then
+            local fired = false
+            for _, c in ipairs(conns) do
+                pcall(function()
+                    if type(c.Fire) == "function" then
+                        c:Fire()
+                        fired = true
+                    elseif type(c.func) == "function" then
+                        c.func()
+                        fired = true
+                    end
+                end)
+            end
+            if fired then return true end
+        end
+    end
+    if type(firetouchtransmitter) == "function" and btn:IsA("GuiButton") then
+        pcall(firetouchtransmitter, btn)
+        return true
+    end
+    return false
+end
+
+-- 商店面板: PlayerGui.ScreenGui.Center.Middle.Panel (带 _ScrollingList / Scroll)
+local function getStorePanel()
+    local pg = getPG()
+    if not pg then return nil end
+    local function pick(root)
+        if not root then return nil end
+        local center = root:FindFirstChild("Center")
+        local middle = center and center:FindFirstChild("Middle")
+        local p = middle and middle:FindFirstChild("Panel")
+        if p and (p:FindFirstChild("_ScrollingList") or p:FindFirstChild("Scroll")) then
+            return p
+        end
+        return nil
+    end
+    local p = pick(pg:FindFirstChild("ScreenGui"))
+    if p then return p end
+    for _, d in ipairs(pg:GetChildren()) do
+        if d:IsA("ScreenGui") then
+            p = pick(d)
+            if p then return p end
+        end
+    end
+    return nil
+end
+
+local function getShopPart()
+    local inter = wpath("World", "Interactive")
+    if not inter then return nil end
+    local i = inter:FindFirstChild("_Interaction")
+    if i then return i end
+    for _, d in ipairs(inter:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            local act = ""
+            pcall(function() act = tostring(d.ActionText):lower() end)
+            if act:find("shop", 1, true) and d.Parent and d.Parent:IsA("BasePart") then
+                return d.Parent
+            end
+        end
+    end
+    return nil
+end
+
+local function openShop()
+    if getStorePanel() then return true end
+    local now = os.clock()
+    if now - CRACK.lastShopAt < 2 then return false end
+    local part = getShopPart()
+    if not part then
+        setNotice("找不到商店")
+        return false
+    end
+    CRACK.lastShopAt = now
+    pcall(function() PE:FireServer("interacted") end)
+    pcall(function() PF:InvokeServer("talkToMission", part) end)
+    return true
+end
+
+local function closeShop()
+    -- 只扫商店面板所在的那一个 ScreenGui, 面板没开就什么都不点
+    -- (原版扫整个 PlayerGui, 可能误触 WindUI 等其他界面的 Close 按钮)
+    local panel = getStorePanel()
+    if not panel then return end
+    local root = panel
+    while root and not root:IsA("ScreenGui") do root = root.Parent end
+    if not root then return end
+    pcall(function()
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("ImageButton") or d:IsA("TextButton") then
+                if d.Name == "Close" then
+                    fireBtn(d)
+                    return
+                end
+                local tl = d:FindFirstChildOfClass("TextLabel")
+                if tl and tostring(tl.Text) == "CLOSE" then
+                    fireBtn(d)
+                    return
+                end
+            end
+        end
+    end)
+end
+
+local function findStoreItemButton(panel, itemName)
+    if not panel or not itemName then return nil end
+    local list = panel:FindFirstChild("_ScrollingList")
+    local scroll = list and list:FindFirstChild("Scroll")
+    if not scroll then
+        for _, c in ipairs(panel:GetChildren()) do
+            if c.Name == "Scroll" or c.Name == "_ScrollingList" then
+                scroll = c:FindFirstChild("Scroll") or c
+                break
+            end
+        end
+    end
+    if not scroll then return nil end
+    local direct = scroll:FindFirstChild(itemName)
+    if direct and (direct:IsA("ImageButton") or direct:IsA("TextButton")) then return direct end
+    for _, c in ipairs(scroll:GetChildren()) do
+        if c:IsA("ImageButton") or c:IsA("TextButton") then
+            if c.Name == itemName then return c end
+            for _, d in ipairs(c:GetDescendants()) do
+                if d:IsA("TextLabel") and d.Text == itemName then return c end
+            end
+        end
+    end
+    return nil
+end
+
+local function findPurchaseButton(panel)
+    if not panel then return nil end
+    local buttons = panel:FindFirstChild("Buttons")
+    local p = buttons and buttons:FindFirstChild("Purchase")
+    if p then return p end
+    for _, d in ipairs(panel:GetDescendants()) do
+        if d:IsA("ImageButton") or d:IsA("TextButton") then
+            if d.Name == "Purchase" then return d end
+            for _, c in ipairs(d:GetChildren()) do
+                if c:IsA("TextLabel") and tostring(c.Text):upper():find("PURCHASE", 1, true) then
+                    return d
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- 自动购买指定工具 (会 yield)
+local function buyTool(toolName)
+    if not S.autoBuy then return false end
+    if findTool(toolName) then return true end
+    local now = os.clock()
+    if CRACK.noMoneyUntil[toolName] and now < CRACK.noMoneyUntil[toolName] then return false end
+    if CRACK.buying then return false end
+    if now - CRACK.lastBuyAt < 1.5 then return false end
+    CRACK.buying = true
+    CRACK.lastBuyAt = now
+    setNotice("尝试购买 " .. tostring(toolName))
+
+    local ok = pcall(function()
+        local panel = getStorePanel()
+        if not panel then
+            openShop()
+            local t0 = os.clock()
+            while os.clock() - t0 < 2.5 do
+                task.wait(0.12)
+                panel = getStorePanel()
+                if panel then break end
+            end
+        end
+        if not panel then
+            setNotice("商店未打开")
+            CRACK.buyFail = CRACK.buyFail + 1
+            return
+        end
+
+        local itemBtn = findStoreItemButton(panel, toolName)
+        if not itemBtn then
+            setNotice("商店没找到 " .. toolName)
+            CRACK.buyFail = CRACK.buyFail + 1
+            closeShop()
+            return
+        end
+        fireBtn(itemBtn)
+        task.wait(0.35)
+
+        panel = getStorePanel() or panel
+        local buyBtn = findPurchaseButton(panel)
+        if not buyBtn then
+            setNotice("没找到 Purchase 按钮")
+            CRACK.buyFail = CRACK.buyFail + 1
+            closeShop()
+            return
+        end
+        fireBtn(buyBtn)
+        task.wait(0.55)
+
+        if findTool(toolName) then
+            CRACK.bought = CRACK.bought + 1
+            setNotice("已买 " .. toolName)
+            closeShop()
+            task.wait(0.25)
+        else
+            local noMoney = false
+            pcall(function()
+                local pg = getPG()
+                if not pg then return end
+                for _, d in ipairs(pg:GetDescendants()) do
+                    if d:IsA("TextLabel") and tostring(d.Text):lower():find("not enough", 1, true) then
+                        noMoney = true
+                        break
+                    end
+                end
+            end)
+            if noMoney then
+                CRACK.noMoneyUntil[toolName] = os.clock() + 30
+                setNotice("钱不够买 " .. toolName)
+            else
+                setNotice("购买 " .. toolName .. " 未确认")
+            end
+            CRACK.buyFail = CRACK.buyFail + 1
+            closeShop()
+        end
+    end)
+
+    CRACK.buying = false
+    if not ok then
+        CRACK.buyFail = CRACK.buyFail + 1
+        setNotice("买工具异常")
+    end
+    return findTool(toolName) ~= nil
+end
+
+-- 提示分类: Cash / StartHack / ATM / Safe / Lock / Hack
+local function classifyPrompt(part, prompt)
+    if not part or not prompt then return nil, nil end
+    local act, obj, path = "", "", ""
+    pcall(function() act = tostring(prompt.ActionText):lower() end)
+    pcall(function() obj = tostring(prompt.ObjectText):lower() end)
+    pcall(function() path = tostring(part:GetFullName()):lower() end)
+
+    if act == "steal" then return "Cash", nil end
+
+    if act == "hack" then
+        if obj:find("decryption", 1, true) or obj:find("circuit", 1, true) then
+            return "StartHack", "Decryption Circuit"
+        end
+        if path:find("atm", 1, true) then return "ATM", "Decryption Circuit" end
+        if path:find("safe", 1, true) or path:find("vault", 1, true) then return "Safe", "Hacking Tool" end
+        return "Hack", "Decryption Circuit"
+    end
+
+    if act == "use" and path:find("atm", 1, true) then return "ATM", "Decryption Circuit" end
+
+    if act == "unlock" or act == "lockpick" or act == "crack" then
+        if path:find("safe", 1, true) or path:find("vault", 1, true) then return "Safe", "Hacking Tool" end
+        return "Lock", "Lockpick Device"
+    end
+    return nil, nil
+end
+
+local function inRange(part, maxDist)
+    local root = getRoot()
+    if not root or not part or not part.Position then return false end
+    return (part.Position - root.Position).Magnitude <= (maxDist or CFG.crackRange)
+end
+
+-- 扫全场破解目标: StartHack / Reward.Cash / ATM / World.Buildings 里的 hack·unlock·crack·lockpick
+local function scanTargets()
+    local targets, seen = {}, {}
+    local function add(part, prompt, tag, tool)
+        if not part or not prompt or not prompt.Enabled then return end
+        local key = tostring(part:GetFullName())
+        if seen[key] then return end
+        seen[key] = true
+        targets[#targets + 1] = { part = part, prompt = prompt, tag = tag, tool = tool }
+    end
+
+    pcall(function()
+        local ents = getEntities()
+        if not ents then return end
+        local sh = ents:FindFirstChild("StartHack")
+        if sh then
+            local pr = sh:FindFirstChildOfClass("ProximityPrompt")
+            if pr then
+                local tag, tool = classifyPrompt(sh, pr)
+                if tag then add(sh, pr, tag, tool) end
+            end
+        end
+        local reward = ents:FindFirstChild("Reward")
+        local content = reward and reward:FindFirstChild("Content")
+        local cash = content and content:FindFirstChild("Cash")
+        if cash then
+            local inter = cash:FindFirstChild("_Interaction", true)
+            if inter then
+                local pr = inter:FindFirstChildOfClass("ProximityPrompt")
+                if pr then
+                    local tag, tool = classifyPrompt(inter, pr)
+                    if tag then add(inter, pr, tag, tool) end
+                end
+            end
+        end
+    end)
+
+    pcall(function()
+        local atm = atmModel()
+        local inter = atm and atm:FindFirstChild("_Interaction", true)
+        if inter then
+            local pr = inter:FindFirstChildOfClass("ProximityPrompt")
+            if pr then
+                local tag, tool = classifyPrompt(inter, pr)
+                if tag then add(inter, pr, tag, tool) end
+            end
+        end
+    end)
+
+    pcall(function()
+        local bld = wpath("World", "Buildings")
+        if not bld then return end
+        local n = 0
+        for _, d in ipairs(bld:GetDescendants()) do
+            if n >= 15 then break end
+            if d:IsA("ProximityPrompt") then
+                local act = ""
+                pcall(function() act = tostring(d.ActionText):lower() end)
+                if act:find("hack", 1, true) or act:find("unlock", 1, true)
+                    or act:find("crack", 1, true) or act:find("lockpick", 1, true) then
+                    local part = d.Parent
+                    if part and part:IsA("BasePart") then
+                        local tag, tool = classifyPrompt(part, d)
+                        if tag then
+                            add(part, d, tag, tool)
+                            n = n + 1
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    return targets
+end
+
+local function crackOne(target)
+    if not target or not target.part or not target.prompt then return false end
+    if not target.prompt.Enabled then return false end
+
+    local key = tostring(target.part:GetFullName())
+    local now = os.clock()
+    local last = CRACK.lastCrack[key]
+    local cooldown = (target.tag == "Cash") and 1.5 or 15
+    if last and now - last < cooldown then return false end
+
+    if not inRange(target.part, CFG.crackRange) then
+        -- 不在范围就传过去, 0.8s 一次
+        if gate("crackTP", 0.8) then
+            teleportTo(target.part.Position)
+        end
+        return false
+    end
+
+    if target.tool then
+        if not findTool(target.tool) then
+            if S.autoBuy then
+                if not buyTool(target.tool) then return false end
+            else
+                setNotice("缺工具: " .. tostring(target.tool))
+                return false
+            end
+        end
+        if not equipTool(target.tool) then
+            setNotice("装备失败: " .. tostring(target.tool))
+            return false
+        end
+    end
+
+    CRACK.lastCrack[key] = now
+    PE:FireServer("interacted")
+    task.spawn(function()
+        pcall(function() PF:InvokeServer("talkToMission", target.part) end)
+    end)
+
+    if target.tag == "Cash" then
+        CRACK.cash = CRACK.cash + 1
+        setNotice("捡钱 #" .. CRACK.cash)
+    else
+        CRACK.cracked = CRACK.cracked + 1
+        setNotice("破解 " .. target.tag .. " #" .. CRACK.cracked)
+    end
+    return true
+end
+
+local function crackOnce()
+    local targets = scanTargets()
+    for _, t in ipairs(targets) do
+        CRACK.lastCrack[tostring(t.part:GetFullName())] = 0
+    end
+    local done = 0
+    for _, t in ipairs(targets) do
+        if crackOne(t) then done = done + 1 end
+    end
+    return done
+end
+
+-- ================= 传送预设 =================
+
+local PRESET_LIST = {
+    "StartHack", "ATM", "商店 Interactive", "Dealership", "Gun Store",
+    "Transit Center", "抓包点 A", "抓包点 B", "出租车点", "检查点",
+}
+
+local PRESETS = {
+    ["StartHack"]        = function() return startHackEntity() end,
+    ["ATM"]              = function() return firstPartOf(atmModel()) end,
+    ["商店 Interactive"] = function() return firstPartNamed(wpath("World", "Interactive"), "_Interaction") end,
+    ["Dealership"]       = function() return firstPartOf(wpath("World", "Important", "Dealership")) end,
+    ["Gun Store"]        = function() return firstPartOf(wpath("Gameplay", "Gun Store")) end,
+    ["Transit Center"]   = function() return firstPartOf(wpath("World", "Important", "Transit Center")) end,
+    ["抓包点 A"]          = function() return Vector3.new(-1637.1, 4.1, 1343.2) end,
+    ["抓包点 B"]          = function() return Vector3.new(3747.2, 3.9, -432.8) end,
+    ["出租车点"]          = function() return Vector3.new(4194.95, -337.4, 910.3) end,
+    ["检查点"]            = function() return Vector3.new(-323.21, 2.85, 23.53) end,
+}
+
+local function presetPos(name)
+    local f = PRESETS[name]
+    if not f then return nil end
+    local ok, res = pcall(f)
+    if not ok or not res then return nil end
+    if typeof(res) == "Vector3" then return res end
+    local part = res:IsA("BasePart") and res or res:FindFirstChildWhichIsA("BasePart", true)
+    return part and part.Position
+end
+
+-- ================= 日志 =================
+
+local LOG = {}
+
+local function ser(v, depth)
+    depth = depth or 0
+    local t = typeof(v)
+    if t == "string" then
+        local s = v:gsub("\n", " ")
+        if #s > 100 then s = s:sub(1, 97) .. "..." end
+        return string.format("%q", s)
+    elseif t == "number" then
+        return string.format("%.4g", v)
+    elseif t == "boolean" or t == "nil" then
+        return tostring(v)
+    elseif t == "Instance" then
+        return "[" .. v.ClassName .. "] " .. v:GetFullName()
+    elseif t == "Vector3" then
+        return string.format("V3(%.1f,%.1f,%.1f)", v.X, v.Y, v.Z)
+    elseif t == "Vector2" then
+        return string.format("V2(%.1f,%.1f)", v.X, v.Y)
+    elseif t == "CFrame" then
+        local p = v.Position
+        return string.format("CF(%.1f,%.1f,%.1f)", p.X, p.Y, p.Z)
+    elseif t == "table" then
+        if depth >= 3 then return "{...}" end
+        local out, n = {}, 0
+        for k, val in pairs(v) do
+            n = n + 1
+            if n > 14 then out[#out + 1] = "..." break end
+            out[#out + 1] = tostring(k) .. "=" .. ser(val, depth + 1)
+        end
+        return "{" .. table.concat(out, ",") .. "}"
+    end
+    return "<" .. t .. ">"
+end
+
+local function logArgs(args)
+    local parts = {}
+    for i = 1, args.n do parts[i] = ser(args[i]) end
+    return table.concat(parts, ", ")
+end
+
+local function pushLog(line)
+    LOG[#LOG + 1] = line
+    while #LOG > CFG.logCap do table.remove(LOG, 1) end
+    if S.consoleLog then
+        print("[StOriel] " .. line)
+    end
+end
+
+local function remoteLabel(r)
+    if r == PE then return "PlayerEvent" end
+    if r == PF then return "PlayerFunc" end
+    if r == UE then return "UnreliableEvent" end
+    if r == CM then return "ChangeMoney" end
+    return r.Name
+end
+
+-- ================= hook: 拦截 + 记录 =================
+
+local hookOK, oldNamecall, hookedNamecall = false, nil, nil
+local hubAlive = true
+
+do
+    local function wrapper(self, ...)
+        if not hubAlive or not oldNamecall then
+            if oldNamecall then return oldNamecall(self, ...) end
+            return nil
+        end
+        local method = getnamecallmethod()
+        if (method == "FireServer" or method == "InvokeServer")
+            and (self == PE or self == PF or self == UE or self == CM) then
+            local args = table.pack(...)   -- vararg 必须先收到外层, 内层函数不能直接 ... 
+            local ok, block = pcall(function()
+                if S.consoleLog then
+                    pushLog(string.format("OUT %s:%s(%s)", remoteLabel(self), method, logArgs(args)))
+                end
+                if self == PE then
+                    local verb = args[1]
+                    if S.blockDamage and verb == "takeDamage" then
+                        return true
+                    end
+                    -- 只拦"进入状态"(args[3]=true)的 ragdoll/tired; false(恢复)放行,
+                    -- 否则防布娃娃自己每 tick 发的 ragdoll(false) 也会被吞
+                    if (S.blockDamage or S.antiRagdoll)
+                        and (verb == "ragdoll" or verb == "tired")
+                        and args[3] == true then
+                        return true
+                    end
+                end
+                return false
+            end)
+            if ok and block then return nil end
+        end
+        return oldNamecall(self, ...)
+    end
+
+    local ok = pcall(function()
+        local mt = getrawmetatable(game)
+        oldNamecall = mt.__namecall
+        local fn = wrapper
+        if type(newcclosure) == "function" then
+            local okn, w = pcall(newcclosure, wrapper)
+            if okn and type(w) == "function" then fn = w end
+        end
+        if type(setreadonly) == "function" then setreadonly(mt, false) end
+        mt.__namecall = fn
+        if type(setreadonly) == "function" then setreadonly(mt, true) end
+        hookedNamecall = fn
+    end)
+    hookOK = ok
+end
+
+local function unHook()
+    hubAlive = false   -- wrapper 立刻变直通, 就算拆不掉也不会再拦
+    if hookedNamecall then
+        pcall(function()
+            local mt = getrawmetatable(game)
+            if type(setreadonly) == "function" then setreadonly(mt, false) end
+            -- 只有栈顶还是自己才拆; 上层压着 Stealth 之类, 留给它自己的 wrapper
+            if mt.__namecall == hookedNamecall then
+                mt.__namecall = oldNamecall
+            end
+            if type(setreadonly) == "function" then setreadonly(mt, true) end
+        end)
+        hookedNamecall = nil
+    end
+end
+
+-- 入站监听 + AccessData 缓存
+local hubConns = {}
+do
+    if AD then
+        pcall(function()
+            hubConns[#hubConns + 1] = AD.OnClientEvent:Connect(function(data)
+                if type(data) == "table" then
+                    if data.Cash ~= nil then LIVE.cash = tostring(data.Cash) end
+                    if data.WantedLevel ~= nil then LIVE.wanted = tostring(data.WantedLevel) end
+                    if data.WantedPoints ~= nil then LIVE.wantedPts = tonumber(data.WantedPoints) end
+                    if data.Food ~= nil then LIVE.food = tonumber(data.Food) end
+                    if data.Stamina ~= nil then LIVE.stamina = tonumber(data.Stamina) end
+                end
+            end)
+        end)
+    end
+
+    local function hookIn(remote, label)
+        if not remote then return end
+        pcall(function()
+            hubConns[#hubConns + 1] = remote.OnClientEvent:Connect(function(...)
+                if not S.consoleLog then return end
+                pushLog(string.format("IN %s(%s)", label, logArgs(table.pack(...))))
+            end)
+        end)
+    end
+    hookIn(PE, "PlayerEvent")
+    hookIn(UE, "UnreliableEvent")
+    hookIn(CM, "ChangeMoney")
+    hookIn(AD, "AccessData")
+end
+
+-- ================= 高亮标记 =================
+
+local ESP_TAG = "StO_ESP"
+local PESP_TAG = "StO_PESP"
+
+local function highlight(inst, color, tag)
+    if inst:FindFirstChild(tag or ESP_TAG) then return end
+    local h = Instance.new("Highlight")
+    h.Name = tag or ESP_TAG
+    h.FillColor = color
+    h.FillTransparency = 0.45
+    h.OutlineColor = color
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Parent = inst
+end
+
+local function applyESP()
+    local root = getRoot()
+    if not root then return end
+    local rp = root.Position
+    local range = CFG.espRange
+
+    for _, p in ipairs(rewardParts()) do
+        if (p.Position - rp).Magnitude <= range then
+            highlight(p, CFG.espColor)
+        end
+    end
+
+    local hk = startHackEntity()
+    if hk and hk:IsA("BasePart") and (hk.Position - rp).Magnitude <= range then
+        highlight(hk, Color3.fromRGB(255, 200, 0))
+    end
+
+    local atm = atmModel()
+    if atm then
+        for _, d in ipairs(atm:GetDescendants()) do
+            if d:IsA("BasePart") and (d.Position - rp).Magnitude <= range then
+                highlight(d, Color3.fromRGB(255, 120, 255))
+            end
+        end
+    end
+
+    -- 实体交互点 (复用提示缓存, 不再每次全量扫 Entities)
+    local ents = getEntities()
+    if ents then
+        ensurePrompts(CFG.promptTTL)
+        for _, e in ipairs(promptCache) do
+            local p, pr = e.part, e.prompt
+            if p.Parent and pr and pr.Parent and pr.Enabled
+                and p:IsDescendantOf(ents)
+                and (p.Position - rp).Magnitude <= range then
+                highlight(p, Color3.fromRGB(120, 255, 160), PESP_TAG)
+            end
+        end
+    end
+
+    -- 载具
+    local veh = wpath("Gameplay", "Vehicles")
+    if veh then
+        for _, m in ipairs(veh:GetChildren()) do
+            if m:IsA("Model") and (m:GetPivot().Position - rp).Magnitude <= range then
+                highlight(m, Color3.fromRGB(255, 220, 90), PESP_TAG)
+            end
+        end
+    end
+end
+
+local function applyPlayerESP()
+    local root = getRoot()
+    if not root then return end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and p.Character then
+            local char = p.Character
+            local head = char:FindFirstChild("Head")
+            if head then
+                highlight(char, Color3.fromRGB(255, 80, 80), PESP_TAG)
+                local bg = head:FindFirstChild("StO_PESP")
+                if not bg then
+                    bg = Instance.new("BillboardGui")
+                    bg.Name = "StO_PESP"
+                    bg.Size = UDim2.new(0, 120, 0, 22)
+                    bg.StudsOffset = Vector3.new(0, 3, 0)
+                    bg.AlwaysOnTop = true
+                    bg.Parent = head
+                    local lb = Instance.new("TextLabel")
+                    lb.Name = "Info"
+                    lb.Size = UDim2.new(1, 0, 1, 0)
+                    lb.BackgroundTransparency = 1
+                    lb.TextColor3 = Color3.fromRGB(255, 230, 230)
+                    lb.TextStrokeTransparency = 0.4
+                    lb.TextSize = 13
+                    lb.Font = Enum.Font.GothamBold
+                    lb.Parent = bg
+                end
+                local lb = bg:FindFirstChild("Info")
+                if lb then
+                    local dist = (head.Position - root.Position).Magnitude
+                    lb.Text = string.format("%s [%d]", p.Name, math.floor(dist))
+                end
+            end
+        end
+    end
+    -- 清理: 本地角色或离场玩家的残留
+    local chars = wpath("Characters")
+    if chars then
+        for _, m in ipairs(chars:GetChildren()) do
+            local head = m:FindFirstChild("Head")
+            local hasHL = m:FindFirstChild(PESP_TAG) ~= nil
+            local hasBG = head ~= nil and head:FindFirstChild("StO_PESP") ~= nil
+            if hasHL or hasBG then
+                local plr = Players:GetPlayerFromCharacter(m)
+                if not plr or plr == LP then
+                    if hasHL then
+                        local h = m:FindFirstChild(PESP_TAG)
+                        if h then h:Destroy() end
+                    end
+                    if hasBG then
+                        local bg = head:FindFirstChild("StO_PESP")
+                        if bg then bg:Destroy() end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function clearESP()
+    local list = {}
+    for _, d in ipairs(WS:GetDescendants()) do
+        if d.Name == ESP_TAG or d.Name == PESP_TAG or d.Name == "StO_PESP" then
+            list[#list + 1] = d
+        end
+    end
+    for _, d in ipairs(list) do d:Destroy() end
+end
+
+-- ================= 配置持久化 =================
+
+local function saveCfg()
+    pcall(function()
+        local http = game:GetService("HttpService")
+        writefile(CFG.savePath, http:JSONEncode(S))
+    end)
+end
+
+local function loadCfg()
+    pcall(function()
+        local http = game:GetService("HttpService")
+        local okFile = true
+        if isfile then okFile = isfile(CFG.savePath) end
+        if not okFile then return end
+        local data = http:JSONDecode(readfile(CFG.savePath))
+        if type(data) == "table" then
+            for k, v in pairs(data) do
+                if S[k] ~= nil and type(v) == type(S[k]) then S[k] = v end
+            end
+        end
+    end)
+end
+
+loadCfg()
+
+-- ================= 主循环 =================
+
+local running = true
+local lastTP = 0
+local aimTarget = nil
+
+task.spawn(function()
+    while running do
+        task.wait(CFG.tick)
+        local ok, err = pcall(function()
+            local c, root = getChar(), getRoot()
+            if not c or not root then return end
+            local rp = root.Position
+
+            -- 体力 / 饥饿锁
+            if S.stamina then
+                PE:FireServer("setStaminaOrFood", "stamina", 100)
+                PE:FireServer("setStaminaOrFood", "food", 100)
+            end
+
+            -- 防布娃娃 / 防饿 / 防累
+            if S.antiRagdoll then
+                PE:FireServer("ragdoll", c, false, nil)
+                PE:FireServer("starving", c, false)
+                PE:FireServer("tired", c, false)
+            end
+
+            -- 自动吃
+            if S.autoEat and LIVE.food and LIVE.food < CFG.eatBelow then
+                if gate("eat", 2.0) then
+                    PE:FireServer("modifyInventory", { change = 1, removeById = CFG.foodId })
+                end
+            end
+
+            -- 自动交互(最近提示)
+            if S.autoInteract then
+                local e = nearestPrompt(rp, CFG.radius)
+                if e then tryInteract(e.part) end
+            end
+
+            -- 自动偷现金 (并发 burst 个)
+            if S.steal then
+                local parts = rewardParts()
+                local fired = 0
+                for _, p in ipairs(parts) do
+                    if fired >= CFG.burst then break end
+                    if tryInteract(p) then fired = fired + 1 end
+                end
+            end
+
+            -- 自动 StartHack
+            if S.autoHack then
+                local hk = startHackEntity()
+                if hk and hk:IsA("BasePart") then
+                    if (hk.Position - rp).Magnitude > 10 then
+                        if os.clock() - lastTP > 0.6 then
+                            lastTP = os.clock()
+                            teleportTo(hk.Position)
+                        end
+                    else
+                        tryInteract(hk)
+                    end
+                end
+            end
+
+            -- 全自动流水线: 有现金偷现金, 没现金去 StartHack
+            if S.farm then
+                local parts = rewardParts()
+                if #parts > 0 then
+                    local fired = 0
+                    for _, p in ipairs(parts) do
+                        if fired >= CFG.burst then break end
+                        if tryInteract(p) then fired = fired + 1 end
+                    end
+                else
+                    local hk = startHackEntity()
+                    if hk and hk:IsA("BasePart") then
+                        if (hk.Position - rp).Magnitude > 10 then
+                            if os.clock() - lastTP > 0.6 then
+                                lastTP = os.clock()
+                                teleportTo(hk.Position)
+                            end
+                        else
+                            tryInteract(hk)
+                        end
+                    end
+                end
+            end
+
+            -- 自动瞄准
+            aimTarget = nil
+            if S.autoAim or S.autoFire then
+                local vic = findVictim(CFG.fireRange)
+                aimTarget = vic
+                if S.autoAim and vic and gate("aim", CFG.aimGap) then
+                    local d = vic.head.Position - rp
+                    local flat = Vector3.new(d.X, 0, d.Z).Magnitude
+                    local pitch = -math.deg(math.atan2(d.Y, flat))
+                    local yaw = math.deg(math.atan2(-d.X, -d.Z))
+                    if CFG.aimPitchFlip then pitch = -pitch end
+                    if CFG.aimYawFlip then yaw = -yaw end
+                    UE:FireServer("charRot", Vector2.new(pitch, yaw))
+                end
+            end
+
+            -- 自动开火 (实验, 参数按抓包 bullet 结构拼)
+            if S.autoFire and aimTarget and gate("fire", CFG.fireGap) then
+                local pos = aimTarget.head.Position
+                local weapon = currentWeaponName() or "Fist"
+                PE:FireServer("bullet", {
+                    weaponName = weapon,
+                    plr = LP,
+                    posDestroyX = pos.X,
+                    pos = pos,
+                })
+            end
+
+            -- 自动解铐
+            if S.autoUncuff and gate("uncuff", 1.0) then
+                task.spawn(function()
+                    pcall(function() PF:InvokeServer("handcuff", LP, false) end)
+                end)
+            end
+
+            -- 载具: 档位锁 + 补油 (补油为实验项)
+            if S.vehSpeed or S.vehFuel then
+                local hum = c:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Sit then
+                    if S.vehSpeed and gate("vehSpeed", 0.3) then
+                        PE:FireServer("vehicle", "gearSpeed", 121)
+                    end
+                    if S.vehFuel and gate("vehFuel", 2.0) then
+                        local fv = findFuelValue()
+                        if fv then
+                            PE:FireServer("propertyListener", fv, 100)
+                        end
+                    end
+                end
+            end
+
+            -- 标记
+            if S.esp and gate("espScan", 0.40) then applyESP() end
+            if S.playerESP and gate("pespScan", 0.15) then applyPlayerESP() end
+        end)
+        if not ok and err then
+            warn("[StOriel] loop: " .. tostring(err))
+        end
+    end
+end)
+
+-- 破解主循环 (独立 task, 买工具会 yield 不卡主循环)
+task.spawn(function()
+    while running do
+        task.wait(0.6 + math.random() * 0.3)
+        if S.crackAll or S.autoATM or S.autoCash then
+            local ok, err = pcall(function()
+                if CRACK.buying then return end
+                local targets = scanTargets()
+                for _, t in ipairs(targets) do
+                    local want = S.crackAll
+                        or (S.autoATM and t.tag == "ATM")
+                        or (S.autoCash and t.tag == "Cash" and not (S.steal or S.farm))
+                    if want and crackOne(t) then
+                        task.wait(1.2 + math.random() * 0.6)
+                        break
+                    end
+                end
+            end)
+            if not ok then warn("[StOriel] crack: " .. tostring(err)) end
+        end
+    end
+end)
+
+-- 相机跟随 (自动瞄准)
+hubConns[#hubConns + 1] = RunService.RenderStepped:Connect(function()
+    if not running or not S.autoAim or not aimTarget then return end
+    local cam = WS.CurrentCamera
+    local head = aimTarget.head
+    if cam and head then
+        pcall(function()
+            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, head.Position)
+        end)
+    end
+end)
+
+-- ================= 原生 HUD =================
+
+local hudGui = Instance.new("ScreenGui")
+hudGui.Name = "StOriel_Hud"
+hudGui.ResetOnSpawn = false
+local hudOK = pcall(function()
+    hudGui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not hudOK or not hudGui.Parent then
+    hudGui.Parent = LP:WaitForChild("PlayerGui")
+end
+
+local hudLabel = Instance.new("TextLabel")
+hudLabel.Size = UDim2.new(0, 470, 0, 24)
+hudLabel.Position = UDim2.new(0, 12, 0, 12)
+hudLabel.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+hudLabel.BackgroundTransparency = 0.35
+hudLabel.BorderSizePixel = 0
+hudLabel.TextColor3 = Color3.fromRGB(235, 240, 235)
+hudLabel.TextSize = 13
+hudLabel.Font = Enum.Font.GothamMedium
+hudLabel.TextXAlignment = Enum.TextXAlignment.Left
+hudLabel.Text = "Cash ?  Wanted ?  Food ?  Stamina ?"
+hudLabel.Parent = hudGui
+local hudCorner = Instance.new("UICorner")
+hudCorner.CornerRadius = UDim.new(0, 6)
+hudCorner.Parent = hudLabel
+local hudPad = Instance.new("UIPadding")
+hudPad.PaddingLeft = UDim.new(0, 8)
+hudPad.Parent = hudLabel
+
+task.spawn(function()
+    local lastText = ""
+    while running do
+        task.wait(0.2)
+        local text = string.format("Cash %s  Wanted %s  Food %s  Stamina %s  |  破%d 捡%d 买%d",
+            LIVE.cash, LIVE.wanted,
+            LIVE.food and tostring(math.floor(LIVE.food)) or "?",
+            LIVE.stamina and tostring(math.floor(LIVE.stamina)) or "?",
+            CRACK.cracked, CRACK.cash, CRACK.bought)
+        if text ~= lastText then
+            lastText = text
+            hudLabel.Text = text
+        end
+        hudGui.Enabled = S.showHud
+    end
+end)
+
+-- ================= WindUI =================
+
+local WindUI
+do
+    local urls = {
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+    }
+    for _, url in ipairs(urls) do
+        local ok, res = pcall(function()
+            return loadstring(game:HttpGet(url))()
+        end)
+        if ok and type(res) == "table" then
+            WindUI = res
+            break
+        end
+        warn("[StOriel] WindUI 源失败: " .. url .. " -> " .. tostring(res))
+    end
+end
+if not WindUI then
+    warn("[StOriel] WindUI 加载失败, 检查执行器的 loadstring / HttpGet")
+    running = false
+    unHook()
+    for _, c in ipairs(hubConns) do pcall(function() c:Disconnect() end) end
+    hubConns = {}
+    clearESP()
+    pcall(function() hudGui:Destroy() end)
+    _G.StOrielHub = nil
+    if type(getgenv) == "function" then
+        pcall(function() getgenv().StOrielHub = nil end)
+    end
+    return
+end
+
+local function notify(title, content)
+    pcall(function()
+        WindUI:Notify({
+            Title = title,
+            Content = content,
+            Icon = "solar:bell-bold",
+            Duration = 4,
+        })
+    end)
+end
+
+local Window = WindUI:CreateWindow({
+    Title = "StOriel Hub",
+    Author = "StOriel",
+    Icon = "solar:shield-bold",
+    Folder = "StOrielHub",
+    Size = UDim2.fromOffset(580, 460),
+    Theme = "Dark",
+    ToggleKey = Enum.KeyCode.RightShift,
+    Topbar = { Height = 44, ButtonsType = "Mac" },
+    -- 手机端: 悬浮按钮开窗 (手机没有 RightShift)
+    OpenButton = {
+        Title = "StOriel",
+        Enabled = true,
+        Draggable = true,
+        OnlyMobile = false,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Scale = 0.55,
+        Color = ColorSequence.new(Color3.fromRGB(90, 200, 255)),
+    },
+})
+
+-- 手机屏小, 整体缩放; 不支持的版本自动跳过
+if UIS.TouchEnabled then
+    pcall(function() Window:SetUIScale(0.82) end)
+end
+
+Window:Tag({ Title = "v5", Color = "ElementBackground" })
+
+local toggles = {}
+
+local function setState(key, value)
+    S[key] = value
+    if value == false and (key == "esp" or key == "playerESP") then
+        clearESP()   -- 关掉显示就立刻清高亮, 不必再手动点「清掉全部标记」
+    end
+    saveCfg()
+end
+
+local function syncToggle(key)
+    local el = toggles[key]
+    if el and el.Set then
+        pcall(function() el:Set(S[key]) end)
+    end
+end
+
+local function addToggle(parent, key, title, desc)
+    local el = parent:Toggle({
+        Title = title,
+        Desc = desc,
+        Value = S[key],
+        Callback = function(v) setState(key, v) end,
+    })
+    toggles[key] = el
+    return el
+end
+
+local function setAll(only)
+    for k in pairs(toggles) do
+        local v = false
+        if only and only[k] ~= nil then v = only[k] end
+        S[k] = v
+        syncToggle(k)
+    end
+    if not S.esp and not S.playerESP then clearESP() end
+    saveCfg()
+end
+
+-- ---------- 生存 ----------
+local tabSurvive = Window:Tab({ Title = "生存", Icon = "heart" })
+local secStatus = tabSurvive:Section({ Title = "状态锁", Box = true, BoxBorder = true, Opened = true })
+addToggle(secStatus, "stamina", "体力 / 饥饿 锁 100", "setStaminaOrFood 每 0.1s 回写 100")
+addToggle(secStatus, "antiRagdoll", "防布娃娃 / 防饿 / 防累", "ragdoll false + starving false + tired false")
+addToggle(secStatus, "blockDamage", "拦截本机 takeDamage / ragdoll", "hook __namecall, 只拦 PlayerEvent")
+addToggle(secStatus, "autoEat", "自动吃 (Food < " .. CFG.eatBelow .. ")", "modifyInventory removeById=" .. CFG.foodId)
+
+-- ---------- 刷钱 ----------
+local tabMoney = Window:Tab({ Title = "刷钱", Icon = "coins" })
+local secMoney = tabMoney:Section({ Title = "交互 · 偷钱", Box = true, BoxBorder = true, Opened = true })
+addToggle(secMoney, "autoInteract", "自动交互 (最近提示)", "interacted + talkToMission")
+addToggle(secMoney, "steal", "自动偷奖励现金 (Reward)", "每轮最多 " .. CFG.burst .. " 个, 同目标冷却 " .. CFG.hitGap .. "s")
+addToggle(secMoney, "autoHack", "自动 StartHack 循环", "靠近 StartHack 并持续 talkToMission")
+addToggle(secMoney, "farm", "全自动流水线 (Hack→偷)", "有现金偷现金, 没现金自动去 StartHack")
+addToggle(secMoney, "esp", "标记 现金点 / ATM / 实体 / 载具", "Highlight 穿透, 受距离滑块限制")
+
+local secMoneyCfg = tabMoney:Section({ Title = "参数", Box = true, BoxBorder = true, Opened = false })
+secMoneyCfg:Slider({
+    Title = "自动交互距离",
+    Desc = "当前 " .. CFG.radius,
+    Value = { Min = 4, Max = 40, Default = CFG.radius },
+    Step = 1,
+    Callback = function(v) CFG.radius = v end,
+})
+secMoneyCfg:Slider({
+    Title = "每轮偷取个数",
+    Desc = "当前 " .. CFG.burst,
+    Value = { Min = 1, Max = 10, Default = CFG.burst },
+    Step = 1,
+    Callback = function(v) CFG.burst = v end,
+})
+
+-- ---------- 传送 ----------
+local tabTP = Window:Tab({ Title = "传送", Icon = "map-pin" })
+
+local secTP = tabTP:Section({ Title = "实体", Box = true, BoxBorder = true, Opened = true })
+secTP:Button({
+    Title = "传送到 StartHack", Icon = "zap",
+    Callback = function()
+        local hk = startHackEntity()
+        if hk and hk:IsA("BasePart") then teleportTo(hk.Position)
+        else notify("传送", "场景里没有 StartHack") end
+    end,
+})
+secTP:Button({
+    Title = "传送到最近 ATM", Icon = "landmark",
+    Callback = function()
+        local part = firstPartOf(atmModel())
+        if part then teleportTo(part.Position)
+        else notify("传送", "场景里没有 ATM") end
+    end,
+})
+secTP:Button({
+    Title = "传送到最近现金点", Icon = "banknote",
+    Callback = function()
+        local parts = rewardParts()
+        if parts[1] then teleportTo(parts[1].Position)
+        else notify("传送", "当前没有 Reward 现金点") end
+    end,
+})
+secTP:Button({
+    Title = "上传最近载具 (enterVehicle)", Icon = "car",
+    Callback = function()
+        local seat = nearestSeat()
+        local c = getChar()
+        if seat and c then
+            task.spawn(function()
+                pcall(function() PF:InvokeServer("enterVehicle", c, nil, seat) end)
+            end)
+        else
+            notify("载具", "附近没载具座位")
+        end
+    end,
+})
+
+local secCoord = tabTP:Section({ Title = "自定义坐标", Box = true, BoxBorder = true, Opened = true })
+local cx, cy, cz = -323.21, 2.85, 23.53
+secCoord:Input({ Title = "X", Value = tostring(cx), Callback = function(v) cx = tonumber(v) or cx end })
+secCoord:Input({ Title = "Y", Value = tostring(cy), Callback = function(v) cy = tonumber(v) or cy end })
+secCoord:Input({ Title = "Z", Value = tostring(cz), Callback = function(v) cz = tonumber(v) or cz end })
+secCoord:Button({
+    Title = "传送到坐标", Icon = "navigation",
+    Callback = function()
+        teleportTo(Vector3.new(cx, cy, cz))
+        notify("传送", string.format("(%.1f, %.1f, %.1f)", cx, cy, cz))
+    end,
+})
+
+local secPreset = tabTP:Section({ Title = "坐标预设", Box = true, BoxBorder = true, Opened = true })
+local selPreset = PRESET_LIST[1]
+secPreset:Dropdown({
+    Title = "选择点位",
+    Values = PRESET_LIST,
+    Value = selPreset,
+    Callback = function(v) selPreset = v end,
+})
+secPreset:Button({
+    Title = "传送到选中点", Icon = "send",
+    Callback = function()
+        local pos = presetPos(selPreset)
+        if pos then
+            teleportTo(pos)
+            notify("传送", selPreset)
+        else
+            notify("传送", "没找到: " .. tostring(selPreset))
+        end
+    end,
+})
+
+local secFav = tabTP:Section({ Title = "收藏点 (本次会话)", Box = true, BoxBorder = true, Opened = true })
+local favs = {}
+for i = 1, 3 do
+    local slot = i
+    secFav:Button({
+        Title = "保存当前位置 → 槽 " .. slot, Icon = "save",
+        Callback = function()
+            local root = getRoot()
+            if root then
+                favs[slot] = root.Position
+                notify("收藏点", "槽 " .. slot .. " 已记录")
+            else
+                notify("收藏点", "没有角色")
+            end
+        end,
+    })
+    secFav:Button({
+        Title = "传送到槽 " .. slot, Icon = "corner-down-right",
+        Callback = function()
+            if favs[slot] then
+                teleportTo(favs[slot])
+            else
+                notify("收藏点", "槽 " .. slot .. " 是空的")
+            end
+        end,
+    })
+end
+
+-- ---------- 战斗 ----------
+local tabFight = Window:Tab({ Title = "战斗", Icon = "crosshair" })
+local secShoot = tabFight:Section({ Title = "射击 (实验项)", Box = true, BoxBorder = true, Opened = true })
+addToggle(secShoot, "autoAim", "自动瞄准 (相机+charRot)", "锁定最近人形; 偏了调 CFG.aimPitchFlip / aimYawFlip")
+addToggle(secShoot, "autoFire", "自动开火 (bullet)", "对最近目标发 bullet, 参数按抓包结构拼")
+
+secShoot:Input({
+    Title = "开火距离", Value = tostring(CFG.fireRange),
+    Callback = function(v) CFG.fireRange = tonumber(v) or CFG.fireRange end,
+})
+
+secShoot:Button({
+    Title = "弹药写满 (本地, 实验)", Icon = "package",
+    Callback = function()
+        local n = 0
+        for _, d in ipairs(LP:GetDescendants()) do
+            if d:IsA("ValueBase") and d.Name == "Ammo" then
+                pcall(function() d.Value = 999 end)
+                n = n + 1
+            end
+        end
+        notify("弹药", "改了 " .. n .. " 个 Ammo 值")
+    end,
+})
+secShoot:Button({
+    Title = "通缉清零 (实验)", Icon = "shield-off",
+    Callback = function()
+        local pts = LIVE.wantedPts or 35
+        PE:FireServer("wantedPointsReason", -math.abs(pts), "StOriel")
+        notify("通缉", "已发 -" .. tostring(pts) .. ", 看 AccessData 回没回 0")
+    end,
+})
+
+local secCuff = tabFight:Section({ Title = "被捕", Box = true, BoxBorder = true, Opened = true })
+addToggle(secCuff, "autoUncuff", "自动解铐", "每 1s InvokeServer(handcuff, LP, false)")
+
+local secVeh = tabFight:Section({ Title = "载具", Box = true, BoxBorder = true, Opened = true })
+addToggle(secVeh, "vehSpeed", "档位锁 121", "坐着时每 0.3s 发 vehicle gearSpeed 121")
+addToggle(secVeh, "vehFuel", "自动补油 (实验)", "发 propertyListener(Fuel, 100), 待抓包核对路径")
+secVeh:Button({
+    Title = "上最近载具", Icon = "car",
+    Callback = function()
+        local seat = nearestSeat()
+        local c = getChar()
+        if seat and c then
+            task.spawn(function()
+                pcall(function() PF:InvokeServer("enterVehicle", c, nil, seat) end)
+            end)
+        else
+            notify("载具", "附近没载具座位")
+        end
+    end,
+})
+
+-- ---------- 任务 ----------
+local tabJob = Window:Tab({ Title = "任务", Icon = "list-checks" })
+local secJob = tabJob:Section({ Title = "任务 · 杂项", Box = true, BoxBorder = true, Opened = true })
+secJob:Button({
+    Title = "秒入出租车队 (Transit)", Icon = "taxi",
+    Callback = function()
+        PE:FireServer("questFastTravel", "JobJoinTeam", "Transit")
+    end,
+})
+secJob:Button({
+    Title = "交出租车任务 (Transit Vehicle Spawner)", Icon = "flag",
+    Callback = function()
+        PE:FireServer("questCompleted", "Transit Vehicle Spawner")
+    end,
+})
+secJob:Button({
+    Title = "交 Job 任务", Icon = "flag",
+    Callback = function()
+        PE:FireServer("questCompleted", "Job")
+    end,
+})
+local customQuest = ""
+secJob:Input({
+    Title = "自定义任务名", Desc = "填 questCompleted 的任务名",
+    Callback = function(v) customQuest = v end,
+})
+secJob:Button({
+    Title = "提交自定义任务", Icon = "check",
+    Callback = function()
+        if customQuest ~= "" then
+            PE:FireServer("questCompleted", customQuest)
+            notify("任务", "questCompleted: " .. customQuest)
+        else
+            notify("任务", "先填任务名")
+        end
+    end,
+})
+secJob:Button({
+    Title = "解除手铐", Icon = "unlock",
+    Callback = function()
+        pcall(function() PF:InvokeServer("handcuff", LP, false) end)
+    end,
+})
+secJob:Button({
+    Title = "吃汉堡 (removeById=2)", Icon = "sandwich",
+    Callback = function()
+        PE:FireServer("modifyInventory", { change = 1, removeById = 2 })
+    end,
+})
+secJob:Button({
+    Title = "吃甜甜圈 (removeById=3)", Icon = "cookie",
+    Callback = function()
+        PE:FireServer("modifyInventory", { change = 1, removeById = 3 })
+    end,
+})
+
+-- ---------- 破解 ----------
+local tabCrack = Window:Tab({ Title = "破解", Icon = "wrench" })
+local secCrack = tabCrack:Section({ Title = "破解 / 捡钱 / 工具", Box = true, BoxBorder = true, Opened = true })
+addToggle(secCrack, "crackAll", "全破解 (Cash/ATM/Safe/锁)", "扫全部破解点并执行, 缺工具自动买")
+addToggle(secCrack, "autoATM", "自动 ATM", "只处理 ATM 类提示")
+addToggle(secCrack, "autoCash", "自动捡钱 (Cash)", "只处理 Steal 提示")
+addToggle(secCrack, "autoBuy", "自动买工具", "缺工具时自动开商店购买 (Decryption Circuit / Lockpick Device / Hacking Tool)")
+secCrack:Button({
+    Title = "立即执行一次", Icon = "play",
+    Callback = function()
+        local n = crackOnce()
+        notify("破解", "这次触发 " .. n .. " 个目标 · " .. (CRACK.lastNotice ~= "" and CRACK.lastNotice or "无提示"))
+    end,
+})
+secCrack:Button({
+    Title = "打开商店", Icon = "store",
+    Callback = function()
+        if openShop() then
+            notify("商店", "已发送打开指令")
+        else
+            notify("商店", "打不开: " .. (CRACK.lastNotice ~= "" and CRACK.lastNotice or "找不到商店交互点"))
+        end
+    end,
+})
+secCrack:Button({
+    Title = "关闭商店", Icon = "x",
+    Callback = function()
+        closeShop()
+        notify("商店", "已尝试关闭")
+    end,
+})
+secCrack:Button({
+    Title = "查看破解状态", Icon = "bar-chart-3",
+    Callback = function()
+        notify("破解状态", string.format("破解 %d · 捡钱 %d · 买工具 %d · 失败 %d · %s",
+            CRACK.cracked, CRACK.cash, CRACK.bought, CRACK.buyFail,
+            CRACK.lastNotice ~= "" and CRACK.lastNotice or "无"))
+    end,
+})
+
+-- ---------- 显示 ----------
+local tabView = Window:Tab({ Title = "显示", Icon = "eye" })
+local secView = tabView:Section({ Title = "ESP", Box = true, BoxBorder = true, Opened = true })
+addToggle(secView, "playerESP", "玩家 ESP (名字 + 距离)", "Highlight + BillboardGui")
+addToggle(secView, "showHud", "顶部状态条", "Cash / Wanted / Food / Stamina")
+secView:Slider({
+    Title = "ESP 距离上限",
+    Desc = "当前 " .. CFG.espRange,
+    Value = { Min = 50, Max = 1000, Default = CFG.espRange },
+    Step = 10,
+    Callback = function(v) CFG.espRange = v end,
+})
+secView:Button({
+    Title = "清掉全部标记", Icon = "eraser",
+    Callback = function()
+        clearESP()
+        setState("esp", false)
+        setState("playerESP", false)
+        syncToggle("esp")
+        syncToggle("playerESP")
+    end,
+})
+
+-- ---------- 监控 ----------
+local tabMon = Window:Tab({ Title = "监控", Icon = "terminal" })
+local secMon = tabMon:Section({ Title = "Remote 监视 / 日志", Box = true, BoxBorder = true, Opened = true })
+addToggle(secMon, "consoleLog", "记录并输出到 F9 控制台", "OUT=本机发出, IN=服务端推送")
+secMon:Button({
+    Title = "显示最近 15 条", Icon = "list",
+    Callback = function()
+        local n = #LOG
+        if n == 0 then
+            notify("日志", "还没有记录, 先把上面的开关打开")
+            return
+        end
+        local startAt = math.max(1, n - 14)
+        for i = startAt, n do
+            print("[StOriel] " .. LOG[i])
+        end
+        notify("日志", "已打印 " .. (n - startAt + 1) .. " 条到 F9")
+    end,
+})
+secMon:Button({
+    Title = "复制全部日志", Icon = "clipboard",
+    Callback = function()
+        pcall(function() setclipboard(table.concat(LOG, "\n")) end)
+        notify("日志", "已复制 " .. #LOG .. " 条")
+    end,
+})
+secMon:Button({
+    Title = "保存日志到文件", Icon = "download",
+    Callback = function()
+        local ok, err = pcall(function()
+            writefile("StOriel_log.txt", table.concat(LOG, "\n"))
+        end)
+        notify("日志", ok and "StOriel_log.txt 已写" or ("写文件失败: " .. tostring(err)))
+    end,
+})
+secMon:Button({
+    Title = "清空日志", Icon = "trash-2",
+    Callback = function()
+        for i = #LOG, 1, -1 do LOG[i] = nil end
+        notify("日志", "已清空")
+    end,
+})
+
+local secManual = tabMon:Section({ Title = "手动调用台", Box = true, BoxBorder = true, Opened = false })
+local mRemote, mMethod, mVerb, mArgs = "PlayerEvent", "FireServer", "interacted", "[]"
+local remoteMap = { PlayerEvent = PE, PlayerFunc = PF, UnreliableEvent = UE, ChangeMoney = CM }
+secManual:Dropdown({
+    Title = "Remote", Values = { "PlayerEvent", "PlayerFunc", "UnreliableEvent", "ChangeMoney" },
+    Value = mRemote, Callback = function(v) mRemote = v end,
+})
+secManual:Dropdown({
+    Title = "方法", Values = { "FireServer", "InvokeServer" },
+    Value = mMethod, Callback = function(v) mMethod = v end,
+})
+secManual:Input({
+    Title = "verb", Value = mVerb, Callback = function(v) mVerb = v end,
+})
+secManual:Input({
+    Title = "参数 (JSON 数组)", Desc = "字符串 @Workspace.Gameplay.Entities.StartHack 会解析成实例",
+    Value = mArgs, Callback = function(v) mArgs = v end,
+})
+secManual:Button({
+    Title = "执行调用", Icon = "play",
+    Callback = function()
+        local r = remoteMap[mRemote]
+        if not r then notify("手动调用", "没有这个 remote"); return end
+        local okd, list = pcall(function()
+            local http = game:GetService("HttpService")
+            local t = http:JSONDecode(mArgs ~= "" and mArgs or "[]")
+            if type(t) ~= "table" then t = { t } end
+            return t
+        end)
+        if not okd or type(list) ~= "table" then
+            notify("手动调用", "参数不是合法 JSON")
+            return
+        end
+        local function resolve(v)
+            if type(v) == "string" and v:sub(1, 1) == "@" then
+                local node = game
+                for seg in string.gmatch(v:sub(2), "[^%.]+") do
+                    if node then node = node:FindFirstChild(seg) end
+                end
+                return node or v
+            end
+            return v
+        end
+        local args = { mVerb }
+        for _, v in ipairs(list) do args[#args + 1] = resolve(v) end
+        local fn = r[mMethod]
+        if not fn then notify("手动调用", "方法不存在"); return end
+        local ok, res = pcall(fn, r, table.unpack(args))
+        notify("手动调用", ok and ("返回: " .. tostring(res)) or ("失败: " .. tostring(res)))
+    end,
+})
+
+-- ---------- 配置 ----------
+local tabCfg = Window:Tab({ Title = "配置", Icon = "sliders-horizontal" })
+local secPre = tabCfg:Section({ Title = "一键预设", Box = true, BoxBorder = true, Opened = true })
+secPre:Button({
+    Title = "刷钱预设", Icon = "coins",
+    Callback = function()
+        setAll({
+            stamina = true, antiRagdoll = true, autoEat = true,
+            autoInteract = true, steal = true, autoHack = true, farm = true,
+            autoCash = true, autoBuy = true, showHud = true,
+        })
+        notify("预设", "刷钱")
+    end,
+})
+secPre:Button({
+    Title = "破解预设", Icon = "wrench",
+    Callback = function()
+        setAll({
+            stamina = true, antiRagdoll = true, autoEat = true,
+            crackAll = true, autoATM = true, autoCash = true, autoBuy = true,
+            showHud = true,
+        })
+        notify("预设", "破解")
+    end,
+})
+secPre:Button({
+    Title = "任务预设", Icon = "list-checks",
+    Callback = function()
+        setAll({ stamina = true, antiRagdoll = true, autoEat = true, autoInteract = true, showHud = true })
+        notify("预设", "任务")
+    end,
+})
+secPre:Button({
+    Title = "安全预设", Icon = "shield",
+    Callback = function()
+        setAll({ stamina = true, autoEat = true, autoUncuff = true, showHud = true })
+        notify("预设", "安全")
+    end,
+})
+secPre:Button({
+    Title = "全部关闭", Icon = "power",
+    Callback = function()
+        setAll(nil)
+        notify("预设", "全关")
+    end,
+})
+
+local secKey = tabCfg:Section({ Title = "热键", Box = true, BoxBorder = true, Opened = true })
+tabCfg:Paragraph({
+    Title = "F2 流水线 · F3 偷现金 · F4 自动瞄准 · F5 体力锁",
+    Desc = "RightShift 开关窗口; 热键由 UserInputService 监听, 在输入框打字时自动忽略",
+})
+hubConns[#hubConns + 1] = UIS.InputBegan:Connect(function(input, gp)
+    if gp or not running then return end
+    local k = input.KeyCode
+    if k == Enum.KeyCode.F2 then
+        setState("farm", not S.farm)
+        syncToggle("farm")
+    elseif k == Enum.KeyCode.F3 then
+        setState("steal", not S.steal)
+        syncToggle("steal")
+    elseif k == Enum.KeyCode.F4 then
+        setState("autoAim", not S.autoAim)
+        syncToggle("autoAim")
+    elseif k == Enum.KeyCode.F5 then
+        setState("stamina", not S.stamina)
+        syncToggle("stamina")
+    end
+end)
+
+-- ---------- 关于 ----------
+local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
+tabAbout:Paragraph({
+    Title = "StOriel Hub v5",
+    Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
+    Icon = "solar:info-circle-bold",
+})
+
+-- ================= 对外接口 =================
+
+_G.StOrielHub = {
+    state = S,
+    cfg = CFG,
+    live = LIVE,
+    pe = PE, pf = PF, ue = UE, accessData = AD, changeMoney = CM,
+    teleport = teleportTo,
+    interact = fireInteract,
+    rewards = rewardParts,
+    startHack = startHackEntity,
+    log = LOG,
+    notify = notify,
+    crack = CRACK,
+    crackOnce = crackOnce,
+    crackOne = crackOne,
+    scanTargets = scanTargets,
+    classifyPrompt = classifyPrompt,
+    findTool = findTool,
+    equipTool = equipTool,
+    buyTool = buyTool,
+    openShop = openShop,
+    closeShop = closeShop,
+    fireBtn = fireBtn,
+    destroy = function()
+        running = false
+        unHook()
+        for _, c in ipairs(hubConns) do pcall(function() c:Disconnect() end) end
+        hubConns = {}
+        clearESP()
+        pcall(function() Window:Destroy() end)
+        pcall(function() hudGui:Destroy() end)
+        -- 只清还指向本实例的注册, 防止旧实例销毁时把新实例的全局表抹掉
+        if type(_G.StOrielHub) == "table" and _G.StOrielHub.state == S then
+            _G.StOrielHub = nil
+        end
+        if type(getgenv) == "function" then
+            pcall(function()
+                local g = getgenv()
+                if type(g.StOrielHub) == "table" and g.StOrielHub.state == S then
+                    g.StOrielHub = nil
+                end
+            end)
+        end
+    end,
+}
+
+if type(getgenv) == "function" then
+    pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
+end
+
+print("[StOriel] 装载完成 v5, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
