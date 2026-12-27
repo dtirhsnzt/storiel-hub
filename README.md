@@ -17,7 +17,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/dist/StOriel_AllInOne.lua"))()
 ```
 
-v6 新功能缺协议时，单独加载定向抓包器（只抓没抓过的部分）：
+新功能缺协议时，单独加载定向抓包器（只抓没抓过的部分）：
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_Focus.lua"))()
@@ -28,12 +28,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ```
 .
 ├── loader/
-│   └── StOriel_Loader.lua      xloy Loader v3（WindUI 窗口，标题 xloy）
+│   └── StOriel_Loader.lua      xloy Loader v4（WindUI 窗口，标题 xloy）
 ├── scripts/
-│   ├── StOriel_Stealth.lua     反作弊绕过层 v4
-│   ├── StOriel_Hub.lua         功能面板 v6（WindUI，扩展版）
-│   ├── StOriel_Probe.lua       抓包器 v7（原生 UI + 形状通道）
-│   └── StOriel_Focus.lua       定向抓包器 v1（只抓 v6 新功能缺的协议）
+│   ├── StOriel_Stealth.lua     反作弊绕过层 v5
+│   ├── StOriel_Hub.lua         功能面板 v7（WindUI，扩展版）
+│   ├── StOriel_Probe.lua       抓包器 v8（原生 UI + 形状通道）
+│   └── StOriel_Focus.lua       定向抓包器 v2（只抓 v7 新功能缺的协议）
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
 ├── tools/
@@ -52,15 +52,16 @@ getgenv().StOrielLoaderCfg = { github = "<USER>/<REPO>" }
 loadstring(game:HttpGet("https://raw.githubusercontent.com/<USER>/<REPO>/main/loader/StOriel_Loader.lua"))()
 ```
 
-或者直接把 `loader/StOriel_Loader.lua` 第 32 行的 `github = ""` 改成 `github = "用户名/仓库名"` 再上传，之后启动只需要一行：
+或者直接把 `loader/StOriel_Loader.lua` 的 `github`（默认已是 `dtirhsnzt/storiel-hub`）改成你的 `用户名/仓库名` 再上传，之后启动只需要一行：
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/<USER>/<REPO>/main/loader/StOriel_Loader.lua"))()
 ```
 
-启动后点屏幕上的 `● ST LOADER` 胶囊展开面板，点「启动 Stealth+Hub」。
-面板结果栏变绿 / 控制台打印 `[Loader] 启动: [OK] 脚本加载成功 | [OK] Stealth  [OK] Hub`，
-同时系统通知条弹出「StOriel 脚本加载成功」。失败时结果栏变红、通知条弹「脚本加载失败」，并写出哪个模块、什么原因。
+启动后屏幕出现 WindUI 窗口「xloy」（手机端另有 `xloy` 悬浮按钮；PC 用 RightShift 开关），
+点「启动 Stealth + Hub」。控制台打印 `[xloy Loader] 启动: [OK] 脚本加载成功 | [OK] Stealth  [OK] Hub`，
+同时 WindUI Notify 与系统通知条弹出「脚本加载成功」。失败时提示「脚本加载失败」，写明哪个模块、什么原因，
+并自动回滚本次已装的模块（不会留半截状态）。
 
 **不走 GitHub 的用法**：把 `loader/StOriel_Loader.lua` 和 `scripts/` 里的三个 `.lua` 一起放进执行器工作区
 （根目录 / `scripts/` / `StOriel/` 都认），执行 loader → 点「启动」。没网也能用。
@@ -88,23 +89,23 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/<USER>/<REPO>/main/di
 
 ## Loader 面板
 
+WindUI 窗口标题 `xloy`，只有一个「加载」页签（配置页、关于页在 Hub 里）。
+
 | 控件 | 作用 |
 |---|---|
-| `● ST LOADER` 胶囊 | 拖动移位；单击展开/收起（带缩放动画） |
-| 标题栏 | 拖动面板 |
-| 右下 `◢` | 拖拽改面板大小 |
-| 启动 Stealth+Hub | 全卸旧实例 → 按序装 Stealth、Hub |
+| 启动 Stealth + Hub | 全卸旧实例 → 按序装 Stealth、Hub |
 | 全部 (含 Probe) | Stealth、Hub、Probe 顺序全装 |
 | 只加 Probe | 只重启 Probe，不动正在跑的 Stealth/Hub |
-| 检测源文件 | 报告远程源与三个文件各在哪个路径读到（`无` = 没找到） |
 | 全部卸载 | 按 Probe → Hub → Stealth 卸载（保留加载器界面） |
-| 刷新状态 | 刷新 `Stealth:ON/OFF  Hub:ON/OFF  Probe:ON/OFF` |
+| 检测源文件 | 报告远程源与三个文件各在哪个路径读到（`无` = 没找到） |
+| 刷新状态 | 把 `Stealth:ON/OFF  Hub:ON/OFF  Probe:ON/OFF` 打到控制台 |
+| 悬浮按钮 `xloy` | 手机端点开窗口（PC 可用 RightShift 开/关窗口） |
 
 ## Loader 配置（CFG）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `github` | `""` | `"用户名/仓库名"`，启用 GitHub raw 源：`.../<branch>/scripts/<文件>` |
+| `github` | `"dtirhsnzt/storiel-hub"` | `"用户名/仓库名"`，启用 GitHub raw 源：`.../<branch>/scripts/<文件>`（填 `""` 关远程） |
 | `branch` | `"main"` | 分支名 |
 | `cdn` | `true` | raw 拉不到时自动改走 jsDelivr 镜像 `cdn.jsdelivr.net/gh/...` |
 | `base` | `""` | 自定义远程目录（以 `/` 结尾），优先级高于 `github` |
@@ -180,12 +181,12 @@ git add . && git commit -m "update scripts" && git push
 
 | 文件 | 版本 | 备注 |
 |---|---|---|
-| `StOriel_Loader.lua` | v3 | UI 换成 WindUI（窗口标题 xloy + 悬浮按钮），保留 raw/jsDelivr 回退、外部 CFG 覆盖、成功/失败 Notify + 系统通知 |
-| `StOriel_Stealth.lua` | v4 | 两级告警确认、名字规则收紧+放行名单、链式传送修复、GameRules 全字段降级 |
-| `StOriel_Hub.lua` | v6（标题改 `xloy`） | v5 基础 + 扩展页签（全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK）、玩家传送、收藏点跨会话、FPS/坐标 HUD、玩家血量 ESP、一键买齐工具、F6–F9 热键、远程加载 Probe/Focus |
-| `StOriel_Focus.lua` | v1 | 定向抓包：只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote，其余已抓过的自动跳过；写 `抓包数据/StOriel_focus.log` |
-| `StOriel_Probe.lua` | v7 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退 |
-| `StOriel_AllInOne.lua` | v1 | 三段 pcall 合并、明确成功/失败提示 |
+| `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
+| `StOriel_Stealth.lua` | v5 | 两级告警确认、名字规则收紧+放行名单、链式传送（单次≤60 段）、GameRules 全字段降级；hook 安装前校验 + 兜底、告警文本两层递归、Unreliable 事件直接挂 |
+| `StOriel_Hub.lua` | v7 | v6 全部功能 + 修复：hook 安装校验/兜底、破解冷却不再被手动执行清零、一键买齐三件工具可连买、World.Buildings 扫描缓存、防 AFK 固定间隔、冷却表弱键、主循环/破解循环报错节流、工具冷却定期清理、Prompt 缓存 1s、启动失败应急出口 |
+| `StOriel_Focus.lua` | v2 | 只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote；不再用 checkcaller 漏掉执行器线程调用（Hub 按钮能抓到）；RET 统一入缓冲；分块写失败不重复；启动失败应急出口 |
+| `StOriel_Probe.lua` | v8 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退；完整 label 精确判定、分块失败续写、hook 兜底、启动失败应急出口 |
+| `StOriel_AllInOne.lua` | v2 | Stealth v5 + Hub v7 + Probe v8，三段 pcall 合并、明确成功/失败提示 |
 
 ## 许可
 

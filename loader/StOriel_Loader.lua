@@ -1,5 +1,5 @@
 --[[
-    xloy Loader v3 · 圣奥里 (StOriel) 三件套加载器 · WindUI
+    xloy Loader v4 · 圣奥里 (StOriel) 三件套加载器 · WindUI
     三件套: StOriel_Stealth.lua (反作弊绕过) / StOriel_Hub.lua (功能面板) / StOriel_Probe.lua (抓包器)
     用法: 把三个 .lua 放进执行器工作目录 (脚本根目录/工作区目录/StOriel 子目录都认),
           注入本文件后点「启动」;
@@ -11,6 +11,9 @@
     接口: getgenv().StOrielLoader / getgenv().xloyLoader
           .{run, loadCore, loadAll, loadProbe, unloadAll, detect, destroy}
     说明: destroy() 只卸加载器界面, 已加载的脚本继续运行; 要停脚本用「全卸」或各自 destroy()
+    v4 修复: 批量加载中途失败会回滚已装模块(不留半截状态); 远程目录自动补 / 尾; API 提前注册
+             (建界面中途报错也能 destroy) 且作用域修正(销毁后全局引用真正清掉);
+             销毁只清仍指向自己的全局名
 ]]
 
 local Players = game:GetService("Players")
@@ -99,7 +102,9 @@ end
 local function remoteBases()
     local list = {}
     if CFG.base ~= "" then
-        list[#list + 1] = CFG.base
+        local b = tostring(CFG.base)
+        if b:sub(-1) ~= "/" then b = b .. "/" end
+        list[#list + 1] = b
     end
     if CFG.github ~= "" then
         local gh = CFG.github
@@ -188,13 +193,21 @@ end
 local function loadSet(keys)
     unloadAll()
     task.wait(0.25)
-    local parts, allOK = {}, true
+    local parts, loaded, allOK = {}, {}, true
     for _, key in ipairs(keys) do
         local ok, msg = runSource(key)
         parts[#parts + 1] = (ok and "[OK] " or "[FAIL] ") .. FILES[key].title ..
             (ok and "" or (" : " .. tostring(msg)))
         if not ok then allOK = false break end
+        loaded[#loaded + 1] = key
         task.wait(0.2)
+    end
+    if not allOK then
+        -- 回滚: 这次装到一半的模块卸掉, 不留"半开"状态
+        for i = #loaded, 1, -1 do destroyOne(loaded[i]) end
+        if #loaded > 0 then
+            parts[#parts + 1] = "已回滚 " .. #loaded .. " 个"
+        end
     end
     if #parts == 0 then parts[1] = "无动作" end
     local head = allOK and "[OK] 脚本加载成功" or "[FAIL] 脚本加载失败"
@@ -294,7 +307,54 @@ local Window = WindUI:CreateWindow({
 if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
-Window:Tag({ Title = "Loader v3", Color = "ElementBackground" })
+
+-- ================= 对外接口 (先注册: 后面建界面中途报错也能调 destroy) =================
+local busy, destroyed = false, false
+
+-- ================= 对外接口 =================
+
+local API
+API = {
+    cfg = CFG,
+    files = FILES,
+    ran = ran,
+    run = function(key)
+        if not FILES[key] then return false, "未知 key: " .. tostring(key) end
+        destroyOne(key)
+        task.wait(0.15)
+        return runSource(key)
+    end,
+    loadCore = function() return loadSet({ "stealth", "hub" }) end,
+    loadAll = function() return loadSet(CFG.order) end,
+    loadProbe = loadProbeOnly,
+    unloadAll = unloadAll,
+    detect = detectFiles,
+    destroy = function()
+        destroyed = true
+        pcall(function() Window:Destroy() end)
+        if _G.StOrielLoader == API then _G.StOrielLoader = nil end
+        if _G.xloyLoader == API then _G.xloyLoader = nil end
+        if type(getgenv) == "function" then
+            pcall(function()
+                local g = getgenv()
+                if g.StOrielLoader == API then g.StOrielLoader = nil end
+                if g.xloyLoader == API then g.xloyLoader = nil end
+            end)
+        end
+    end,
+}
+
+_G.StOrielLoader = API
+_G.xloyLoader = API
+if type(getgenv) == "function" then
+    pcall(function()
+        local g = getgenv()
+        g.StOrielLoader = API
+        g.xloyLoader = API
+    end)
+end
+
+Window:Tag({ Title = "Loader v4", Color = "ElementBackground" })
 
 local function notify(title, content)
     pcall(function()
@@ -302,7 +362,6 @@ local function notify(title, content)
     end)
 end
 
-local busy, destroyed = false, false
 local lastResult, lastOK = "就绪", nil
 
 local function stateText()
@@ -404,50 +463,8 @@ tabMain:Paragraph({
     Icon = "solar:info-circle-bold",
 })
 
--- ================= 对外接口 =================
-
-local API = {
-    cfg = CFG,
-    files = FILES,
-    ran = ran,
-    run = function(key)
-        if not FILES[key] then return false, "未知 key: " .. tostring(key) end
-        destroyOne(key)
-        task.wait(0.15)
-        return runSource(key)
-    end,
-    loadCore = function() return loadSet({ "stealth", "hub" }) end,
-    loadAll = function() return loadSet(CFG.order) end,
-    loadProbe = loadProbeOnly,
-    unloadAll = unloadAll,
-    detect = detectFiles,
-    destroy = function()
-        destroyed = true
-        pcall(function() Window:Destroy() end)
-        _G.StOrielLoader = nil
-        _G.xloyLoader = nil
-        if type(getgenv) == "function" then
-            pcall(function()
-                local g = getgenv()
-                if g.StOrielLoader == API then g.StOrielLoader = nil end
-                if g.xloyLoader == API then g.xloyLoader = nil end
-            end)
-        end
-    end,
-}
-
-_G.StOrielLoader = API
-_G.xloyLoader = API
-if type(getgenv) == "function" then
-    pcall(function()
-        local g = getgenv()
-        g.StOrielLoader = API
-        g.xloyLoader = API
-    end)
-end
-
 local bases = remoteBases()
-print(string.format("[xloy Loader] 就绪 v3(WindUI), readfile=%s, loadstring=%s, github=%s, 远程=%s",
+print(string.format("[xloy Loader] 就绪 v4(WindUI), readfile=%s, loadstring=%s, github=%s, 远程=%s",
     tostring(FS.read ~= nil), tostring(type(loadstring) == "function"),
     CFG.github ~= "" and CFG.github or "未配置",
     #bases > 0 and bases[1] or "未配置"))

@@ -1,18 +1,18 @@
 --[[
-    StOriel Probe v7 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 精简优化版
+    StOriel Probe v8 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 精简优化版
     胶囊: 拖动移位; 单击 展开/收起 面板(带缩放动画); 面板右下角 ◢ 拖拽改大小
     抓取: ReplicatedStorage 下所有 RemoteEvent / RemoteFunction / UnreliableRemoteEvent
           出站(FireServer/InvokeServer) + 返回(InvokeServer -> RET) + 入站(OnClientEvent)
     排除: 已抓过的原始协议(KNOWN_VERBS/KNOWN_LABELS/噪声) 常开排除, 没有按钮, 面板和文件一起排除
     形状: 已知 verb 不会整条漏掉 —— 首次出现或参数形状变了(类型序列/表字段集合) 写一行 [SHAPE];
           出站/入站/InvokeServer 返回值都盯, 同形状不重复写
-    文件: 多路径探测(抓包数据/ → 根目录 → Delta 沙箱 → /sdcard) + 60KB 分块 +
-          appendfile → io.open("a") → writefile 三级兜底; 选中的路径会 print 出来
     写文件: 只写"有用的、不重复的" —— 已抓过的 verb 不进文件, 同一 key 0.2s 内只写一次;
-            不受 OUT/IN 按钮、关键字过滤框、面板缓存上限影响;
-            "记录"和"写文件"两个总开关关掉才停写
+            不受 OUT/IN 按钮、关键字过滤框、面板缓存上限影响; "记录"和"写文件"两个总开关关掉才停写
     文件: 多路径探测(抓包数据/ → 根目录 → Delta 沙箱 → /sdcard) + 60KB 分块 +
           appendfile → io.open("a") → writefile 三级兜底; 选中的路径会 print 出来
+    v8 修复: hook 安装前校验 __namecall 真为函数(防 nil 让全游戏调用返回 nil)+hookmetamethod 兜底;
+             分块写到一半失败时保留未写部分, 重试不再重复追加; 已知判定改用完整 label,
+             防嵌套 remote 被按尾名误判成已抓; 销毁时只清仍指向自己的全局引用
     卸载: _G.StOrielProbe.destroy()
 ]]
 
@@ -31,6 +31,8 @@ pcall(function()
         end
     end
 end)
+local oldGProbe = rawget(_G, "StOrielProbe")
+if type(oldGProbe) == "table" and type(oldGProbe.destroy) == "function" then pcall(oldGProbe.destroy) end
 
 -- 启动时先抓住执行器的文件 API, 之后游戏侧再改全局也不影响写文件
 local FS = {
@@ -229,15 +231,15 @@ local function fileAppend(p, data)
     return false
 end
 
--- 分块写, 每块 ≤ CFG.chunk 字节
+-- 分块写, 每块 ≤ CFG.chunk 字节; 返回 ok, 已成功写入的字节数
 local function writeChunked(p, data)
     local pos, len = 1, #data
     while pos <= len do
         local piece = data:sub(pos, math.min(pos + CFG.chunk - 1, len))
-        if not fileAppend(p, piece) then return false end
-        pos = pos + CFG.chunk
+        if not fileAppend(p, piece) then return false, pos - 1 end
+        pos = pos + #piece
     end
-    return true
+    return true, len
 end
 
 local function ensureDir(p)
@@ -261,12 +263,18 @@ local function fileFlush()
     if #FILE.pending == 0 then return true end
     if not FILE.path then return false end
     local text = table.concat(FILE.pending)
-    if writeChunked(FILE.path, text) then
+    local okW, written = writeChunked(FILE.path, text)
+    if okW then
         FILE.wrote = FILE.wrote + #FILE.pending
         FILE.pending = {}
         return true
     end
     FILE.errCount = FILE.errCount + 1
+    -- 写到一半失败: 只留下没写进去的尾段, 重试时不会重复追加已写部分
+    if written and written > 0 then
+        local rest = text:sub(written + 1)
+        FILE.pending = rest ~= "" and { rest } or {}
+    end
     -- 写不进去就掐掉最老的, 防止内存一直涨
     if #FILE.pending > 2000 then
         local drop = #FILE.pending - 1000
@@ -305,10 +313,6 @@ local skippedKnown = 0
 local skippedDup = 0
 local dedup = {}
 
-local function baseLabel(label)
-    return label:match("([^.]+)$") or label
-end
-
 -- 判定结果按 "label|verb" 缓存, 入站高频调用不用每次重算
 local knownCache = {}
 local function isKnownVerb(label, verb)
@@ -317,15 +321,16 @@ local function isKnownVerb(label, verb)
     local hit = knownCache[ck]
     if hit ~= nil then return hit end
 
+    -- 用完整 label 精确匹配: 嵌套 remote "Folder.PlayerEvent" 不能当成 PlayerEvent 排除
     local known = false
-    if KNOWN_LABELS[baseLabel(label)] then
+    if KNOWN_LABELS[label] then
         known = true
     else
         for _, s in ipairs(KNOWN_NOISE) do
             if label:find(s, 1, true) then known = true break end
         end
         if not known then
-            local set = KNOWN[baseLabel(label)]
+            local set = KNOWN[label]
             if set and vt == "string" and set[verb] then known = true end
         end
     end
@@ -477,70 +482,86 @@ local oldNamecall = nil
 local hookedNamecall = nil
 local hookOK = false
 local alive = true
+local running = true       -- 提前声明, 应急/正常 destroy 都能停掉渲染循环
+local gui, uiConns         -- UI 构建中途报错时也可能已创建, 提前声明方便收尾
 
 do
+    local function wrapper(self, ...)
+        if not alive or not oldNamecall then
+            if oldNamecall then return oldNamecall(self, ...) end
+            return nil
+        end
+        local method = getnamecallmethod()
+        if (method == "FireServer" or method == "InvokeServer") and targets[self] then
+            local label = targets[self]
+            local args = table.pack(...)
+            local took = false
+            if hookErrs < 100 then
+                -- addEntry 内部决定: 已知/重复丢掉, 其余先写文件再上屏
+                local okc, res = pcall(addEntry, "OUT", label, method, args)
+                if okc then
+                    took = res
+                else
+                    hookErrs = hookErrs + 1
+                end
+            end
+            if method == "InvokeServer" then
+                -- 顺手把服务端返回值记下来
+                local rets = table.pack(oldNamecall(self, ...))
+                if hookErrs < 100 then
+                    local okr = pcall(function()
+                        local retLine = string.format("[%s] RET %s:%s -> (%s)",
+                            os.date("%H:%M:%S"), label, method, joinArgs(rets))
+                        if took and ST.rec and ST.fileOn then
+                            fileQueue(retLine)
+                        end
+                        if took and ST.rec and ST.outOn then
+                            addRaw(retLine)
+                        end
+                    end)
+                    if not okr then hookErrs = hookErrs + 1 end
+                end
+                -- 已知 verb 被排除时, 返回值形状变了也要留痕
+                if not took and ST.rec and ST.fileOn and hookErrs < 100 then
+                    local okS = pcall(emitShape, "RET", label, method, args[1], rets)
+                    if not okS then hookErrs = hookErrs + 1 end
+                end
+                return table.unpack(rets, 1, rets.n)
+            end
+        end
+        return oldNamecall(self, ...)
+    end
     local ok = pcall(function()
         local mt = getrawmetatable(game)
-        oldNamecall = mt.__namecall
-        local function wrapper(self, ...)
-            if not alive or not oldNamecall then
-                if oldNamecall then return oldNamecall(self, ...) end
-                return nil
-            end
-            -- 自己脚本发的调用不记, 也不走拦截
-            if type(checkcaller) == "function" and checkcaller() then
-                return oldNamecall(self, ...)
-            end
-            local method = getnamecallmethod()
-            if (method == "FireServer" or method == "InvokeServer") and targets[self] then
-                local label = targets[self]
-                local args = table.pack(...)
-                local took = false
-                if hookErrs < 100 then
-                    -- addEntry 内部决定: 已知/重复丢掉, 其余先写文件再上屏
-                    local okc, res = pcall(addEntry, "OUT", label, method, args)
-                    if okc then
-                        took = res
-                    else
-                        hookErrs = hookErrs + 1
-                    end
-                end
-                if method == "InvokeServer" then
-                    -- 顺手把服务端返回值记下来
-                    local rets = table.pack(oldNamecall(self, ...))
-                    if hookErrs < 100 then
-                        local okr = pcall(function()
-                            local retLine = string.format("[%s] RET %s:%s -> (%s)",
-                                os.date("%H:%M:%S"), label, method, joinArgs(rets))
-                            if took and ST.rec and ST.fileOn then
-                                fileQueue(retLine)
-                            end
-                            if took and ST.rec and ST.outOn then
-                                addRaw(retLine)
-                            end
-                        end)
-                        if not okr then hookErrs = hookErrs + 1 end
-                    end
-                    -- 已知 verb 被排除时, 返回值形状变了也要留痕
-                    if not took and ST.rec and ST.fileOn and hookErrs < 100 then
-                        local okS = pcall(emitShape, "RET", label, method, args[1], rets)
-                        if not okS then hookErrs = hookErrs + 1 end
-                    end
-                    return table.unpack(rets, 1, rets.n)
-                end
-            end
-            return oldNamecall(self, ...)
-        end
-        hookedNamecall = wrapper
+        local prev = mt.__namecall
+        if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
+        oldNamecall = prev
+        local fn = wrapper
         if type(newcclosure) == "function" then
             local okn, wrapped = pcall(newcclosure, wrapper)
-            if okn and type(wrapped) == "function" then hookedNamecall = wrapped end
+            if okn and type(wrapped) == "function" then fn = wrapped end
         end
         if type(setreadonly) == "function" then setreadonly(mt, false) end
-        mt.__namecall = hookedNamecall
+        mt.__namecall = fn
         if type(setreadonly) == "function" then setreadonly(mt, true) end
+        hookedNamecall = fn
     end)
     hookOK = ok
+    if not ok and type(hookmetamethod) == "function" then
+        local ok2, old = pcall(function()
+            return hookmetamethod(game, "__namecall", function(self, ...)
+                return wrapper(self, ...)
+            end)
+        end)
+        if ok2 and type(old) == "function" then
+            oldNamecall = old
+            hookedNamecall = nil
+            hookOK = true
+        elseif ok2 == false then
+            warn("[Probe] hookmetamethod 失败: " .. tostring(old))
+        end
+    end
+    if not hookOK then warn("[Probe] __namecall hook 没装上: 只挂入站监听, 出站抓不到") end
 end
 
 local inConns = {}
@@ -554,6 +575,54 @@ for _, e in ipairs(evList) do
     end)
 end
 
+-- 启动中途出错(UI 构建异常等)时的应急出口: hook / 连接 / 文件缓冲都能被清理
+do
+    local EM
+    EM = {
+        booting = true,
+        destroy = function()
+            if not alive then return end
+            alive = false
+            running = false
+            fileFlush()
+            for _, c in ipairs(inConns) do pcall(function() c:Disconnect() end) end
+            inConns = {}
+            if uiConns then
+                for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+                uiConns = {}
+            end
+            if hookedNamecall then
+                pcall(function()
+                    local mt = getrawmetatable(game)
+                    if type(setreadonly) == "function" then setreadonly(mt, false) end
+                    if mt.__namecall == hookedNamecall then mt.__namecall = oldNamecall end
+                    if type(setreadonly) == "function" then setreadonly(mt, true) end
+                end)
+                hookedNamecall = nil
+            elseif type(hookmetamethod) == "function" and oldNamecall then
+                pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
+            end
+            if gui then pcall(function() gui:Destroy() end) end
+            if _G.StOrielProbe == EM then _G.StOrielProbe = nil end
+            if type(getgenv) == "function" then
+                pcall(function()
+                    local g = getgenv()
+                    if g.StOrielProbe == EM then
+                        g.StOrielProbe = nil
+                        g.StOrielProbeStatus = nil
+                        g.StOrielProbeSave = nil
+                        g.StOrielProbeStop = nil
+                    end
+                end)
+            end
+        end,
+    }
+    _G.StOrielProbe = EM
+    if type(getgenv) == "function" then
+        pcall(function() getgenv().StOrielProbe = EM end)
+    end
+end
+
 -- ================= 原生 UI =================
 
 local C_BG    = Color3.fromRGB(18, 18, 24)
@@ -564,7 +633,7 @@ local C_ON    = Color3.fromRGB(30, 110, 70)
 local C_ACC   = Color3.fromRGB(90, 200, 255)
 local C_TXT   = Color3.fromRGB(232, 232, 240)
 
-local gui = Instance.new("ScreenGui")
+gui = Instance.new("ScreenGui")
 gui.Name = "StOriel_Probe"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 999
@@ -812,7 +881,7 @@ bindDrag(cap, "cap")
 bindDrag(head, "panel")
 bindDrag(grip, "grip")
 
-local uiConns = {}
+uiConns = {}
 uiConns[#uiConns + 1] = UIS.InputChanged:Connect(function(inp)
     if not drag then return end
     if inp.UserInputType ~= Enum.UserInputType.MouseMovement
@@ -915,7 +984,7 @@ refreshBtns()
 
 local lastCap = ""
 local lastGc = 0
-local running = true
+local lastRenderWarn = 0
 
 task.spawn(function()
     while running do
@@ -977,14 +1046,19 @@ task.spawn(function()
             scroll.CanvasPosition = Vector2.new(0, math.max(0, scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y))
         end)
         if not ok and err then
-            warn("[Probe] render: " .. tostring(err))
+            local wnow = os.clock()
+            if wnow - lastRenderWarn > 5 then
+                lastRenderWarn = wnow
+                warn("[Probe] render: " .. tostring(err))
+            end
         end
     end
 end)
 
 -- ================= 对外接口 =================
 
-_G.StOrielProbe = {
+local API
+API = {
     state = ST,
     cfg = CFG,
     buf = BUF,
@@ -1014,16 +1088,20 @@ _G.StOrielProbe = {
             end)
             -- oldNamecall 不清: 万一上层还压着别的 hook, wrapper 的 alive=false 分支还能直通
             hookedNamecall = nil
+        elseif type(hookmetamethod) == "function" and oldNamecall then
+            pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
         end
         pcall(function() gui:Destroy() end)
-        _G.StOrielProbe = nil
+        if _G.StOrielProbe == API then _G.StOrielProbe = nil end
         if type(getgenv) == "function" then
             pcall(function()
                 local g = getgenv()
-                g.StOrielProbe = nil
-                g.StOrielProbeStatus = nil
-                g.StOrielProbeSave = nil
-                g.StOrielProbeStop = nil
+                if g.StOrielProbe == API then
+                    g.StOrielProbe = nil
+                    g.StOrielProbeStatus = nil
+                    g.StOrielProbeSave = nil
+                    g.StOrielProbeStop = nil
+                end
             end)
         end
     end,
@@ -1053,5 +1131,5 @@ if type(getgenv) == "function" then
     end)
 end
 
-print("[Probe] 就绪 v7(含形状通道), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) ..
+print("[Probe] 就绪 v8(含形状通道), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) ..
     ", 文件=" .. tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))))

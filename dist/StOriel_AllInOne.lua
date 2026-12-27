@@ -1,6 +1,6 @@
 --[[
-    xloy AllInOne v1 · 圣奥里 (StOriel) 三件套合并脚本 (单次粘贴 / 单次 loadstring)
-    内置顺序: Stealth v4 (反作弊绕过) → Hub v6 (功能面板) → Probe v7 (抓包器)
+    xloy AllInOne v2 · 圣奥里 (StOriel) 三件套合并脚本 (单次粘贴 / 单次 loadstring)
+    内置顺序: Stealth v5 (反作弊绕过) → Hub v7 (功能面板) → Probe v8 (抓包器)
     用法: 整段粘贴执行; 或 loadstring(game:HttpGet(".../dist/StOriel_AllInOne.lua"))()
     三段各自 pcall 包裹: 一段报错不拖死其余两段, 重跑先按栈顶到底卸旧三件套, 不叠 hook
     结束提示: "[AllInOne] 脚本加载成功" 或 "[AllInOne] 脚本加载失败 | Stealth=.. Hub=.. Probe=.."
@@ -31,7 +31,7 @@ task.wait(0.3)
 -- ======================= part 1/3: StOriel_Stealth.lua (StOrielStealth) =======================
 local __ok1, __err1 = pcall(function()
 --[[
-    StOriel Stealth v4 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
+    StOriel Stealth v5 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
     运行环境: 任意 Roblox Lua 执行器; 与 StOriel_Hub 可同时运行 (namecall 链式叠加)
     建议加载顺序: 先 Stealth, 再 Hub, 最后 Probe(可选) —— 卸载 Hub 时 Hook 会回落到 Stealth
 
@@ -45,6 +45,9 @@ local __ok1, __err1 = pcall(function()
       5. 告警: 入站文本(含一层嵌套表)出现检测字样; 强词(kicked/exploit detected)立刻确认,
          弱词(anticheat/auto-ban 等公告常见词) 8 秒内二次命中才确认, 防欢迎公告误触 → 自动关 Hub 开关
       6. 可选: freezeLocalAC=true 时把 PlayerScripts/ReplicatedFirst 里名字可疑的 LocalScript 置 Disabled
+    v5 修复: 装 hook 前先确认 __namecall 真是函数(否则拒绝安装, 走 hookmetamethod 兜底, 避免旧值
+             nil 导致全游戏方法调用返回 nil); 传送链步数封顶 60 段; 告警文本递归两层; Unreliable
+             事件不再用 IsA 过滤; 告警关 Hub 只改布尔开关; 传送链中止可恢复
     卸载: _G.StOrielStealth.destroy()
 ]]
 
@@ -297,8 +300,8 @@ local function stopHub()
         pcall(function() h = getgenv().StOrielHub end)
     end
     if h and type(h.state) == "table" then
-        for k in pairs(h.state) do
-            if k ~= "showHud" then h.state[k] = false end
+        for k, v in pairs(h.state) do
+            if k ~= "showHud" and type(v) == "boolean" then h.state[k] = false end
         end
         return true
     end
@@ -367,7 +370,11 @@ local function scanValue(v, depth)
         scanText(v)
     elseif depth > 0 and type(v) == "table" then
         for _, x in pairs(v) do
-            if type(x) == "string" then scanText(x) end
+            if type(x) == "string" then
+                scanText(x)
+            elseif type(x) == "table" and depth > 1 then
+                scanValue(x, depth - 1)   -- 再往里一层, 防远端把文本包在子表里
+            end
         end
     end
 end
@@ -378,18 +385,23 @@ local function bindAlert(remote)
         stealthConns[#stealthConns + 1] = remote.OnClientEvent:Connect(function(...)
             local args = table.pack(...)
             for i = 1, args.n do
-                scanValue(args[i], 1)
+                scanValue(args[i], 2)
             end
         end)
     end)
 end
 bindAlert(PE)
-if UE and UE:IsA("RemoteEvent") then bindAlert(UE) end
+if UE then bindAlert(UE) end   -- UnreliableRemoteEvent 不是 RemoteEvent 子类, 直接挂, pcall 兜底
 
 -- ================= 传送拆段 =================
 
+local MAX_STEPS = 60   -- 单次传送最多拆 60 段 (~2700 studs), 再多直接拒绝防递归刷屏
+
 local function handleTeleport(cf, charArg, idArg)
-    if tpBusy then return false end     -- 上一段链还没走完, 所有 charPivotTo 一律丢弃
+    if tpBusy then
+        STAT.throttledBy["charPivotTo"] = (STAT.throttledBy["charPivotTo"] or 0) + 1
+        return false
+    end
     local c = nil
     if typeof(charArg) == "Instance" and charArg:IsA("Model") then c = charArg end
     if not c then c = LP.Character end
@@ -405,7 +417,13 @@ local function handleTeleport(cf, charArg, idArg)
     if dist <= maxTP then return true end
 
     STAT.tpBlocked = STAT.tpBlocked + 1
-    if not CFG.tpChain or not oldNamecall then
+    if not CFG.tpChain or type(oldNamecall) ~= "function" then
+        STAT.throttledBy["charPivotTo"] = (STAT.throttledBy["charPivotTo"] or 0) + 1
+        return false
+    end
+
+    local steps = math.ceil(dist / (maxTP * 0.9))
+    if steps > MAX_STEPS then
         STAT.throttledBy["charPivotTo"] = (STAT.throttledBy["charPivotTo"] or 0) + 1
         return false
     end
@@ -416,13 +434,12 @@ local function handleTeleport(cf, charArg, idArg)
     local targetPos = cf.Position
     local rot = cf.Rotation
     local id = tonumber(idArg) or 0
-    local steps = math.ceil(dist / (maxTP * 0.9))
     local charRef = c
 
     task.spawn(function()
         local ok, err = pcall(function()
             for i = 1, steps do
-                task.wait(hopDelay * (0.9 + math.random() * 0.2))
+                task.wait(hopDelay * (0.8 + math.random() * 0.4))
                 if not alive then break end
                 if charRef.Parent == nil then break end
                 local frac = i / steps
@@ -433,10 +450,12 @@ local function handleTeleport(cf, charArg, idArg)
                 -- 注意: oldNamecall 只在 hook 回调内有效, 异步里调会丢方法名;
                 -- 这里置 tpInternal 走正常 :FireServer, wrapper 见到标志直接放行
                 tpInternal = true
-                pcall(function() PE:FireServer("charPivotTo", hop, charRef, id) end)
+                local okHop, hopErr = pcall(function() PE:FireServer("charPivotTo", hop, charRef, id) end)
                 tpInternal = false
+                if not okHop then error(hopErr) end
             end
         end)
+        tpInternal = false   -- 无论如何复位, 防止异常路径卡住整个 wrapper
         tpBusy = false
         if not ok then warn("[Stealth] tp chain: " .. tostring(err)) end
     end)
@@ -506,7 +525,9 @@ end
 do
     local ok = pcall(function()
         local mt = getrawmetatable(game)
-        oldNamecall = mt.__namecall
+        local prev = mt.__namecall
+        if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
+        oldNamecall = prev
         local fn = wrapper
         if type(newcclosure) == "function" then
             local okn, w = pcall(newcclosure, wrapper)
@@ -531,8 +552,11 @@ do
             hookedNamecall = nil
             hookOK = true
             STAT.hookMode = "hookmetamethod"
+        elseif ok2 == false then
+            warn("[Stealth] hookmetamethod 失败: " .. tostring(old))
         end
     end
+    if not hookOK then warn("[Stealth] __namecall hook 没装上: 吞上报/限频/传送拆段都不会生效, 进游戏再重跑") end
 end
 
 if CFG.downgradeRules then downgradeRules() end
@@ -555,7 +579,8 @@ task.spawn(function()
     end
 end)
 
-local API = {
+local API
+API = {
     cfg = CFG,
     stat = STAT,
     resetCache = function()
@@ -589,10 +614,12 @@ local API = {
         if type(getgenv) == "function" then
             pcall(function()
                 local g = getgenv()
-                if g.StOrielStealth == API then g.StOrielStealth = nil end
-                g.StOrielStealthStatus = nil
-                g.StOrielStealthStop = nil
-                g.StOrielStealthPanic = nil
+                if g.StOrielStealth == API then
+                    g.StOrielStealth = nil
+                    g.StOrielStealthStatus = nil
+                    g.StOrielStealthStop = nil
+                    g.StOrielStealthPanic = nil
+                end
             end)
         end
         print(string.format("[Stealth] 已卸载 hook=%s blocked=%d throttled=%d tp=%d/%d quiet=%d alerts=%d",
@@ -630,7 +657,7 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Stealth] 就绪 v4 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
+print(string.format("[Stealth] 就绪 v5 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
     tostring(hookOK), STAT.hookMode, scanCount, tostring(GA ~= nil),
     CFG.tpChain and "开" or "关", tostring(STAT.rulesTouched), STAT.scriptsOff))
 end)
@@ -639,10 +666,14 @@ end)
 task.wait(0.25)
 local __ok2, __err2 = pcall(function()
 --[[
-    StOriel Hub v6 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v7 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
+    v7 修复: hook 安装前校验 __namecall(防 nil 毁掉全游戏调用)+hookmetamethod 兜底; crackOne 冷却
+             不再被 crackOnce 清零(支持强制参数); 一键买齐三件工具真正能连买(force 放行冷却/开商店
+             节流 + 购买轮询确认); gate 冷却表弱键防实例泄漏; World.Buildings 扫描 3s 缓存;
+             防 AFK 间隔改固定时间戳; 通缉清零点数 0 保护; 销毁后长任务立即停手
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -698,7 +729,7 @@ local CFG = {
     afkGapMin    = 6,      -- 防 AFK 位移间隔下限(秒)
     afkGapMax    = 12,     -- 上限(秒)
     afkRadius    = 6,      -- 防 AFK 位移半径(studs)
-    promptTTL    = 0.50,   -- ProximityPrompt 缓存重建间隔(秒), 原版 0.3 全量扫太费
+    promptTTL    = 1.00,   -- ProximityPrompt 缓存重建间隔(秒), 全量扫 World 太费, 1s 兼顾动态出现
     savePath     = "StOrielHub_cfg.json",
     logCap       = 300,
 }
@@ -744,6 +775,9 @@ local S = {
 
 -- 数据缓存 (AccessData)
 local LIVE = { cash = "?", wanted = "?", food = nil, stamina = nil, wantedPts = nil }
+local running = true   -- 提前声明, 让工具函数(买/破解)在销毁后也能立刻停手
+local Window, hudGui  -- 提前声明, 启动半路出错时应急 destroy 也能收尾
+local hubConns = {}   -- 所有连接统一收集, destroy 全断
 
 -- ================= 基础工具 =================
 
@@ -774,7 +808,7 @@ local function getEntities()
     return wpath("Gameplay", "Entities")
 end
 
-local cd = {}
+local cd = setmetatable({}, { __mode = "k" })   -- 弱键: 实例目标被回收后不拴住内存
 local function gate(key, gap)
     local now = os.clock()
     if now - (cd[key] or 0) < gap then return false end
@@ -1098,10 +1132,10 @@ local function getShopPart()
     return nil
 end
 
-local function openShop()
+local function openShop(force)
     if getStorePanel() then return true end
     local now = os.clock()
-    if now - CRACK.lastShopAt < 2 then return false end
+    if not force and now - CRACK.lastShopAt < 2 then return false end
     local part = getShopPart()
     if not part then
         setNotice("找不到商店")
@@ -1182,14 +1216,15 @@ local function findPurchaseButton(panel)
     return nil
 end
 
--- 自动购买指定工具 (会 yield)
+-- 自动购买指定工具 (会 yield); force=true 时无视自动购买开关与开商店/购买冷却
 local function buyTool(toolName, force)
+    if not running then return false end
     if not S.autoBuy and not force then return false end
     if findTool(toolName) then return true end
     local now = os.clock()
     if CRACK.noMoneyUntil[toolName] and now < CRACK.noMoneyUntil[toolName] then return false end
     if CRACK.buying then return false end
-    if now - CRACK.lastBuyAt < 1.5 then return false end
+    if not force and now - CRACK.lastBuyAt < 1.5 then return false end
     CRACK.buying = true
     CRACK.lastBuyAt = now
     setNotice("尝试购买 " .. tostring(toolName))
@@ -1197,9 +1232,9 @@ local function buyTool(toolName, force)
     local ok = pcall(function()
         local panel = getStorePanel()
         if not panel then
-            openShop()
+            openShop(force)
             local t0 = os.clock()
-            while os.clock() - t0 < 2.5 do
+            while running and os.clock() - t0 < 2.5 do
                 task.wait(0.12)
                 panel = getStorePanel()
                 if panel then break end
@@ -1220,6 +1255,7 @@ local function buyTool(toolName, force)
         end
         fireBtn(itemBtn)
         task.wait(0.35)
+        if not running then return end
 
         panel = getStorePanel() or panel
         local buyBtn = findPurchaseButton(panel)
@@ -1230,9 +1266,16 @@ local function buyTool(toolName, force)
             return
         end
         fireBtn(buyBtn)
-        task.wait(0.55)
 
-        if findTool(toolName) then
+        -- 等工具进背包 (最多约 1.6s, 服务端回包有延迟别急着判失败)
+        local got = false
+        for _ = 1, 7 do
+            task.wait(0.22)
+            if findTool(toolName) then got = true break end
+            if not running then break end
+        end
+
+        if got then
             CRACK.bought = CRACK.bought + 1
             setNotice("已买 " .. toolName)
             closeShop()
@@ -1302,6 +1345,35 @@ local function inRange(part, maxDist)
     return (part.Position - root.Position).Magnitude <= (maxDist or CFG.crackRange)
 end
 
+-- World.Buildings 很大, 提示列表 3 秒重建一次, 其余时间复用
+local bldPrompts, bldAt = {}, 0
+local function buildingPrompts()
+    local now = os.clock()
+    if now - bldAt < 3 and bldAt > 0 then return bldPrompts end
+    bldAt = now
+    local list = {}
+    pcall(function()
+        local bld = wpath("World", "Buildings")
+        if not bld then return end
+        for _, d in ipairs(bld:GetDescendants()) do
+            if #list >= 40 then break end
+            if d:IsA("ProximityPrompt") then
+                local act = ""
+                pcall(function() act = tostring(d.ActionText):lower() end)
+                if act:find("hack", 1, true) or act:find("unlock", 1, true)
+                    or act:find("crack", 1, true) or act:find("lockpick", 1, true) then
+                    local part = d.Parent
+                    if part and part:IsA("BasePart") then
+                        list[#list + 1] = { part = part, prompt = d }
+                    end
+                end
+            end
+        end
+    end)
+    bldPrompts = list
+    return list
+end
+
 -- 扫全场破解目标: StartHack / Reward.Cash / ATM / World.Buildings 里的 hack·unlock·crack·lockpick
 local function scanTargets()
     local targets, seen = {}, {}
@@ -1351,34 +1423,18 @@ local function scanTargets()
         end
     end)
 
-    pcall(function()
-        local bld = wpath("World", "Buildings")
-        if not bld then return end
-        local n = 0
-        for _, d in ipairs(bld:GetDescendants()) do
-            if n >= 15 then break end
-            if d:IsA("ProximityPrompt") then
-                local act = ""
-                pcall(function() act = tostring(d.ActionText):lower() end)
-                if act:find("hack", 1, true) or act:find("unlock", 1, true)
-                    or act:find("crack", 1, true) or act:find("lockpick", 1, true) then
-                    local part = d.Parent
-                    if part and part:IsA("BasePart") then
-                        local tag, tool = classifyPrompt(part, d)
-                        if tag then
-                            add(part, d, tag, tool)
-                            n = n + 1
-                        end
-                    end
-                end
-            end
+    for _, e in ipairs(buildingPrompts()) do
+        if e.part.Parent and e.prompt and e.prompt.Parent and e.prompt.Enabled then
+            local tag, tool = classifyPrompt(e.part, e.prompt)
+            if tag then add(e.part, e.prompt, tag, tool) end
         end
-    end)
+    end
 
     return targets
 end
 
-local function crackOne(target)
+local function crackOne(target, force)
+    if not running then return false end
     if not target or not target.part or not target.prompt then return false end
     if not target.prompt.Enabled then return false end
 
@@ -1386,7 +1442,7 @@ local function crackOne(target)
     local now = os.clock()
     local last = CRACK.lastCrack[key]
     local cooldown = (target.tag == "Cash") and 1.5 or 15
-    if last and now - last < cooldown then return false end
+    if not force and last and now - last < cooldown then return false end
 
     if not inRange(target.part, CFG.crackRange) then
         -- 不在范围就传过去, 0.8s 一次
@@ -1409,6 +1465,7 @@ local function crackOne(target)
             setNotice("装备失败: " .. tostring(target.tool))
             return false
         end
+        task.wait(0.12)   -- 给服务端一点时间把工具挂到角色手上
     end
 
     CRACK.lastCrack[key] = now
@@ -1427,14 +1484,12 @@ local function crackOne(target)
     return true
 end
 
-local function crackOnce()
+-- 手动「立即执行一次」: force=true 跳过冷却, 但不把冷却表清零污染自动循环
+local function crackOnce(force)
     local targets = scanTargets()
-    for _, t in ipairs(targets) do
-        CRACK.lastCrack[tostring(t.part:GetFullName())] = 0
-    end
     local done = 0
     for _, t in ipairs(targets) do
-        if crackOne(t) then done = done + 1 end
+        if crackOne(t, force) then done = done + 1 end
     end
     return done
 end
@@ -1569,7 +1624,9 @@ do
 
     local ok = pcall(function()
         local mt = getrawmetatable(game)
-        oldNamecall = mt.__namecall
+        local prev = mt.__namecall
+        if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
+        oldNamecall = prev
         local fn = wrapper
         if type(newcclosure) == "function" then
             local okn, w = pcall(newcclosure, wrapper)
@@ -1581,6 +1638,21 @@ do
         hookedNamecall = fn
     end)
     hookOK = ok
+    if not ok and type(hookmetamethod) == "function" then
+        local ok2, old = pcall(function()
+            return hookmetamethod(game, "__namecall", function(self, ...)
+                return wrapper(self, ...)
+            end)
+        end)
+        if ok2 and type(old) == "function" then
+            oldNamecall = old
+            hookedNamecall = nil
+            hookOK = true
+        elseif ok2 == false then
+            warn("[StOriel] hookmetamethod 失败: " .. tostring(old))
+        end
+    end
+    if not hookOK then warn("[StOriel] __namecall hook 没装上: 拦截 takeDamage/ragdoll 与 Remote 日志不生效") end
 end
 
 local function unHook()
@@ -1596,11 +1668,12 @@ local function unHook()
             if type(setreadonly) == "function" then setreadonly(mt, true) end
         end)
         hookedNamecall = nil
+    elseif type(hookmetamethod) == "function" and oldNamecall then
+        pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
     end
 end
 
 -- 入站监听 + AccessData 缓存
-local hubConns = {}
 do
     if AD then
         pcall(function()
@@ -1834,10 +1907,40 @@ end
 
 loadFavs()
 
+-- 启动中途出错(例如 WindUI 版本不兼容)时的应急出口:
+-- 保证 hook 不会留成没人能关的孤儿, 重跑或 getgenv().StOrielHub.destroy() 都能清掉
+local EMAPI
+EMAPI = {
+    booting = true,
+    destroy = function()
+        running = false
+        CRACK.buying = false
+        unHook()
+        for _, c in ipairs(hubConns) do pcall(function() c:Disconnect() end) end
+        hubConns = {}
+        pcall(clearESP)
+        if Window then pcall(function() Window:Destroy() end) end
+        if hudGui then pcall(function() hudGui:Destroy() end) end
+        if _G.StOrielHub == EMAPI then _G.StOrielHub = nil end
+        if type(getgenv) == "function" then
+            pcall(function()
+                local g = getgenv()
+                if g.StOrielHub == EMAPI then g.StOrielHub = nil end
+            end)
+        end
+    end,
+}
+_G.StOrielHub = EMAPI
+if type(getgenv) == "function" then
+    pcall(function() getgenv().StOrielHub = EMAPI end)
+end
+
 -- ================= 主循环 =================
 
-local running = true
 local lastTP = 0
+local nextAfkAt = 0
+local nextCrackGc = 0
+local lastLoopWarn, lastCrackWarn = 0, 0
 local aimTarget = nil
 local fpsFrames, fpsValue, fpsAt = 0, 0, os.clock()
 
@@ -1874,6 +1977,7 @@ task.spawn(function()
                 local wl = tonumber(LIVE.wanted) or 0
                 if wl > 0 then
                     local pts = tonumber(LIVE.wantedPts) or 35
+                    if pts <= 0 then pts = 35 end
                     PE:FireServer("wantedPointsReason", -math.abs(pts), "StOriel")
                 end
             end
@@ -2013,8 +2117,9 @@ task.spawn(function()
                 end
             end
 
-            -- 防 AFK: 6~12s 内在 6 格范围随机挪一步
-            if S.afkMove and gate("afkMove", math.random(CFG.afkGapMin, CFG.afkGapMax)) then
+            -- 防 AFK: 6~12s 内在 6 格范围随机挪一步 (固定时间戳, 不因每 tick 重掷而缩短)
+            if S.afkMove and os.clock() >= nextAfkAt then
+                nextAfkAt = os.clock() + math.random(CFG.afkGapMin, CFG.afkGapMax)
                 local ang = math.random() * math.pi * 2
                 local r = math.random() * CFG.afkRadius
                 teleportTo(rp + Vector3.new(math.cos(ang) * r, 0, math.sin(ang) * r))
@@ -2025,7 +2130,11 @@ task.spawn(function()
             if S.playerESP and gate("pespScan", 0.15) then applyPlayerESP() end
         end)
         if not ok and err then
-            warn("[StOriel] loop: " .. tostring(err))
+            local wnow = os.clock()
+            if wnow - lastLoopWarn > 5 then   -- 同一错误不刷屏, 5s 一次
+                lastLoopWarn = wnow
+                warn("[StOriel] loop: " .. tostring(err))
+            end
         end
     end
 end)
@@ -2034,6 +2143,16 @@ end)
 task.spawn(function()
     while running do
         task.wait(0.6 + math.random() * 0.3)
+        if os.clock() >= nextCrackGc then
+            nextCrackGc = os.clock() + 60
+            local gnow = os.clock()
+            for k, t in pairs(CRACK.lastCrack) do
+                if gnow - t > 120 then CRACK.lastCrack[k] = nil end
+            end
+            for k, t in pairs(CRACK.noMoneyUntil) do
+                if gnow > t + 5 then CRACK.noMoneyUntil[k] = nil end
+            end
+        end
         if S.crackAll or S.autoATM or S.autoCash then
             local ok, err = pcall(function()
                 if CRACK.buying then return end
@@ -2048,7 +2167,13 @@ task.spawn(function()
                     end
                 end
             end)
-            if not ok then warn("[StOriel] crack: " .. tostring(err)) end
+            if not ok then
+                local wnow = os.clock()
+                if wnow - lastCrackWarn > 5 then
+                    lastCrackWarn = wnow
+                    warn("[StOriel] crack: " .. tostring(err))
+                end
+            end
         end
     end
 end)
@@ -2068,7 +2193,7 @@ end)
 
 -- ================= 原生 HUD =================
 
-local hudGui = Instance.new("ScreenGui")
+hudGui = Instance.new("ScreenGui")
 hudGui.Name = "StOriel_Hud"
 hudGui.ResetOnSpawn = false
 local hudOK = pcall(function()
@@ -2155,9 +2280,12 @@ if not WindUI then
     hubConns = {}
     clearESP()
     pcall(function() hudGui:Destroy() end)
-    _G.StOrielHub = nil
+    if _G.StOrielHub == EMAPI then _G.StOrielHub = nil end
     if type(getgenv) == "function" then
-        pcall(function() getgenv().StOrielHub = nil end)
+        pcall(function()
+            local g = getgenv()
+            if g.StOrielHub == EMAPI then g.StOrielHub = nil end
+        end)
     end
     return
 end
@@ -2173,7 +2301,7 @@ local function notify(title, content)
     end)
 end
 
-local Window = WindUI:CreateWindow({
+Window = WindUI:CreateWindow({
     Title = "xloy",
     Author = "StOriel",
     Icon = "solar:shield-bold",
@@ -2200,7 +2328,7 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
-Window:Tag({ Title = "v6", Color = "ElementBackground" })
+Window:Tag({ Title = "v7", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -2214,8 +2342,11 @@ end
 
 local function syncToggle(key)
     local el = toggles[key]
-    if el and el.Set then
+    if not el then return end
+    if type(el.Set) == "function" then
         pcall(function() el:Set(S[key]) end)
+    elseif type(el.SetValue) == "function" then
+        pcall(function() el:SetValue(S[key]) end)
     end
 end
 
@@ -2561,8 +2692,10 @@ addToggle(secCrack, "autoBuy", "自动买工具", "缺工具时自动开商店�
 secCrack:Button({
     Title = "立即执行一次", Icon = "play",
     Callback = function()
-        local n = crackOnce()
-        notify("破解", "这次触发 " .. n .. " 个目标 · " .. (CRACK.lastNotice ~= "" and CRACK.lastNotice or "无提示"))
+        task.spawn(function()
+            local n = crackOnce(true)
+            notify("破解", "这次触发 " .. n .. " 个目标 · " .. (CRACK.lastNotice ~= "" and CRACK.lastNotice or "无提示"))
+        end)
     end,
 })
 secCrack:Button({
@@ -2603,7 +2736,7 @@ secCrack:Button({
                 else
                     local ok = buyTool(nm, true)
                     got[#got + 1] = nm .. (ok and ":已买" or ":失败")
-                    task.wait(0.3)
+                    task.wait(1.5)   -- 等商店面板真正关掉再开下一件
                 end
             end
             notify("工具", table.concat(got, " | "))
@@ -2732,6 +2865,10 @@ secMon:Button({
                 pcall(g.StOrielProbe.destroy)
             end
             loadstring(game:HttpGet(RAW_BASE .. "StOriel_Probe.lua"))()
+            local gg = type(getgenv) == "function" and getgenv() or _G
+            if not (gg.StOrielProbe or rawget(_G, "StOrielProbe")) then
+                error("脚本已执行但没产出 StOrielProbe(可能没进游戏/源码不对)")
+            end
         end)
         notify("Probe", ok and "已加载, 屏幕出现 ● PROBE 胶囊" or ("失败: " .. tostring(err)))
     end,
@@ -2745,6 +2882,10 @@ secMon:Button({
                 pcall(g.StOrielFocus.destroy)
             end
             loadstring(game:HttpGet(RAW_BASE .. "StOriel_Focus.lua"))()
+            local gg = type(getgenv) == "function" and getgenv() or _G
+            if not (gg.StOrielFocus or rawget(_G, "StOrielFocus")) then
+                error("脚本已执行但没产出 StOrielFocus(可能没进游戏/源码不对)")
+            end
         end)
         notify("Focus", ok and "已加载, 屏幕出现 ◎ FOCUS 胶囊" or ("失败: " .. tostring(err)))
     end,
@@ -2887,7 +3028,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy v6",
+    Title = "xloy v7",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -2941,6 +3082,7 @@ _G.StOrielHub = {
     fireBtn = fireBtn,
     destroy = function()
         running = false
+        CRACK.buying = false
         unHook()
         for _, c in ipairs(hubConns) do pcall(function() c:Disconnect() end) end
         hubConns = {}
@@ -2966,27 +3108,27 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v6, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v7, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
 end)
 
 -- ======================= part 3/3: StOriel_Probe.lua (StOrielProbe) =======================
 task.wait(0.25)
 local __ok3, __err3 = pcall(function()
 --[[
-    StOriel Probe v7 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 精简优化版
+    StOriel Probe v8 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 精简优化版
     胶囊: 拖动移位; 单击 展开/收起 面板(带缩放动画); 面板右下角 ◢ 拖拽改大小
     抓取: ReplicatedStorage 下所有 RemoteEvent / RemoteFunction / UnreliableRemoteEvent
           出站(FireServer/InvokeServer) + 返回(InvokeServer -> RET) + 入站(OnClientEvent)
     排除: 已抓过的原始协议(KNOWN_VERBS/KNOWN_LABELS/噪声) 常开排除, 没有按钮, 面板和文件一起排除
     形状: 已知 verb 不会整条漏掉 —— 首次出现或参数形状变了(类型序列/表字段集合) 写一行 [SHAPE];
           出站/入站/InvokeServer 返回值都盯, 同形状不重复写
-    文件: 多路径探测(抓包数据/ → 根目录 → Delta 沙箱 → /sdcard) + 60KB 分块 +
-          appendfile → io.open("a") → writefile 三级兜底; 选中的路径会 print 出来
     写文件: 只写"有用的、不重复的" —— 已抓过的 verb 不进文件, 同一 key 0.2s 内只写一次;
-            不受 OUT/IN 按钮、关键字过滤框、面板缓存上限影响;
-            "记录"和"写文件"两个总开关关掉才停写
+            不受 OUT/IN 按钮、关键字过滤框、面板缓存上限影响; "记录"和"写文件"两个总开关关掉才停写
     文件: 多路径探测(抓包数据/ → 根目录 → Delta 沙箱 → /sdcard) + 60KB 分块 +
           appendfile → io.open("a") → writefile 三级兜底; 选中的路径会 print 出来
+    v8 修复: hook 安装前校验 __namecall 真为函数(防 nil 让全游戏调用返回 nil)+hookmetamethod 兜底;
+             分块写到一半失败时保留未写部分, 重试不再重复追加; 已知判定改用完整 label,
+             防嵌套 remote 被按尾名误判成已抓; 销毁时只清仍指向自己的全局引用
     卸载: _G.StOrielProbe.destroy()
 ]]
 
@@ -3005,6 +3147,8 @@ pcall(function()
         end
     end
 end)
+local oldGProbe = rawget(_G, "StOrielProbe")
+if type(oldGProbe) == "table" and type(oldGProbe.destroy) == "function" then pcall(oldGProbe.destroy) end
 
 -- 启动时先抓住执行器的文件 API, 之后游戏侧再改全局也不影响写文件
 local FS = {
@@ -3203,15 +3347,15 @@ local function fileAppend(p, data)
     return false
 end
 
--- 分块写, 每块 ≤ CFG.chunk 字节
+-- 分块写, 每块 ≤ CFG.chunk 字节; 返回 ok, 已成功写入的字节数
 local function writeChunked(p, data)
     local pos, len = 1, #data
     while pos <= len do
         local piece = data:sub(pos, math.min(pos + CFG.chunk - 1, len))
-        if not fileAppend(p, piece) then return false end
-        pos = pos + CFG.chunk
+        if not fileAppend(p, piece) then return false, pos - 1 end
+        pos = pos + #piece
     end
-    return true
+    return true, len
 end
 
 local function ensureDir(p)
@@ -3235,12 +3379,18 @@ local function fileFlush()
     if #FILE.pending == 0 then return true end
     if not FILE.path then return false end
     local text = table.concat(FILE.pending)
-    if writeChunked(FILE.path, text) then
+    local okW, written = writeChunked(FILE.path, text)
+    if okW then
         FILE.wrote = FILE.wrote + #FILE.pending
         FILE.pending = {}
         return true
     end
     FILE.errCount = FILE.errCount + 1
+    -- 写到一半失败: 只留下没写进去的尾段, 重试时不会重复追加已写部分
+    if written and written > 0 then
+        local rest = text:sub(written + 1)
+        FILE.pending = rest ~= "" and { rest } or {}
+    end
     -- 写不进去就掐掉最老的, 防止内存一直涨
     if #FILE.pending > 2000 then
         local drop = #FILE.pending - 1000
@@ -3279,10 +3429,6 @@ local skippedKnown = 0
 local skippedDup = 0
 local dedup = {}
 
-local function baseLabel(label)
-    return label:match("([^.]+)$") or label
-end
-
 -- 判定结果按 "label|verb" 缓存, 入站高频调用不用每次重算
 local knownCache = {}
 local function isKnownVerb(label, verb)
@@ -3291,15 +3437,16 @@ local function isKnownVerb(label, verb)
     local hit = knownCache[ck]
     if hit ~= nil then return hit end
 
+    -- 用完整 label 精确匹配: 嵌套 remote "Folder.PlayerEvent" 不能当成 PlayerEvent 排除
     local known = false
-    if KNOWN_LABELS[baseLabel(label)] then
+    if KNOWN_LABELS[label] then
         known = true
     else
         for _, s in ipairs(KNOWN_NOISE) do
             if label:find(s, 1, true) then known = true break end
         end
         if not known then
-            local set = KNOWN[baseLabel(label)]
+            local set = KNOWN[label]
             if set and vt == "string" and set[verb] then known = true end
         end
     end
@@ -3451,70 +3598,86 @@ local oldNamecall = nil
 local hookedNamecall = nil
 local hookOK = false
 local alive = true
+local running = true       -- 提前声明, 应急/正常 destroy 都能停掉渲染循环
+local gui, uiConns         -- UI 构建中途报错时也可能已创建, 提前声明方便收尾
 
 do
+    local function wrapper(self, ...)
+        if not alive or not oldNamecall then
+            if oldNamecall then return oldNamecall(self, ...) end
+            return nil
+        end
+        local method = getnamecallmethod()
+        if (method == "FireServer" or method == "InvokeServer") and targets[self] then
+            local label = targets[self]
+            local args = table.pack(...)
+            local took = false
+            if hookErrs < 100 then
+                -- addEntry 内部决定: 已知/重复丢掉, 其余先写文件再上屏
+                local okc, res = pcall(addEntry, "OUT", label, method, args)
+                if okc then
+                    took = res
+                else
+                    hookErrs = hookErrs + 1
+                end
+            end
+            if method == "InvokeServer" then
+                -- 顺手把服务端返回值记下来
+                local rets = table.pack(oldNamecall(self, ...))
+                if hookErrs < 100 then
+                    local okr = pcall(function()
+                        local retLine = string.format("[%s] RET %s:%s -> (%s)",
+                            os.date("%H:%M:%S"), label, method, joinArgs(rets))
+                        if took and ST.rec and ST.fileOn then
+                            fileQueue(retLine)
+                        end
+                        if took and ST.rec and ST.outOn then
+                            addRaw(retLine)
+                        end
+                    end)
+                    if not okr then hookErrs = hookErrs + 1 end
+                end
+                -- 已知 verb 被排除时, 返回值形状变了也要留痕
+                if not took and ST.rec and ST.fileOn and hookErrs < 100 then
+                    local okS = pcall(emitShape, "RET", label, method, args[1], rets)
+                    if not okS then hookErrs = hookErrs + 1 end
+                end
+                return table.unpack(rets, 1, rets.n)
+            end
+        end
+        return oldNamecall(self, ...)
+    end
     local ok = pcall(function()
         local mt = getrawmetatable(game)
-        oldNamecall = mt.__namecall
-        local function wrapper(self, ...)
-            if not alive or not oldNamecall then
-                if oldNamecall then return oldNamecall(self, ...) end
-                return nil
-            end
-            -- 自己脚本发的调用不记, 也不走拦截
-            if type(checkcaller) == "function" and checkcaller() then
-                return oldNamecall(self, ...)
-            end
-            local method = getnamecallmethod()
-            if (method == "FireServer" or method == "InvokeServer") and targets[self] then
-                local label = targets[self]
-                local args = table.pack(...)
-                local took = false
-                if hookErrs < 100 then
-                    -- addEntry 内部决定: 已知/重复丢掉, 其余先写文件再上屏
-                    local okc, res = pcall(addEntry, "OUT", label, method, args)
-                    if okc then
-                        took = res
-                    else
-                        hookErrs = hookErrs + 1
-                    end
-                end
-                if method == "InvokeServer" then
-                    -- 顺手把服务端返回值记下来
-                    local rets = table.pack(oldNamecall(self, ...))
-                    if hookErrs < 100 then
-                        local okr = pcall(function()
-                            local retLine = string.format("[%s] RET %s:%s -> (%s)",
-                                os.date("%H:%M:%S"), label, method, joinArgs(rets))
-                            if took and ST.rec and ST.fileOn then
-                                fileQueue(retLine)
-                            end
-                            if took and ST.rec and ST.outOn then
-                                addRaw(retLine)
-                            end
-                        end)
-                        if not okr then hookErrs = hookErrs + 1 end
-                    end
-                    -- 已知 verb 被排除时, 返回值形状变了也要留痕
-                    if not took and ST.rec and ST.fileOn and hookErrs < 100 then
-                        local okS = pcall(emitShape, "RET", label, method, args[1], rets)
-                        if not okS then hookErrs = hookErrs + 1 end
-                    end
-                    return table.unpack(rets, 1, rets.n)
-                end
-            end
-            return oldNamecall(self, ...)
-        end
-        hookedNamecall = wrapper
+        local prev = mt.__namecall
+        if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
+        oldNamecall = prev
+        local fn = wrapper
         if type(newcclosure) == "function" then
             local okn, wrapped = pcall(newcclosure, wrapper)
-            if okn and type(wrapped) == "function" then hookedNamecall = wrapped end
+            if okn and type(wrapped) == "function" then fn = wrapped end
         end
         if type(setreadonly) == "function" then setreadonly(mt, false) end
-        mt.__namecall = hookedNamecall
+        mt.__namecall = fn
         if type(setreadonly) == "function" then setreadonly(mt, true) end
+        hookedNamecall = fn
     end)
     hookOK = ok
+    if not ok and type(hookmetamethod) == "function" then
+        local ok2, old = pcall(function()
+            return hookmetamethod(game, "__namecall", function(self, ...)
+                return wrapper(self, ...)
+            end)
+        end)
+        if ok2 and type(old) == "function" then
+            oldNamecall = old
+            hookedNamecall = nil
+            hookOK = true
+        elseif ok2 == false then
+            warn("[Probe] hookmetamethod 失败: " .. tostring(old))
+        end
+    end
+    if not hookOK then warn("[Probe] __namecall hook 没装上: 只挂入站监听, 出站抓不到") end
 end
 
 local inConns = {}
@@ -3528,6 +3691,54 @@ for _, e in ipairs(evList) do
     end)
 end
 
+-- 启动中途出错(UI 构建异常等)时的应急出口: hook / 连接 / 文件缓冲都能被清理
+do
+    local EM
+    EM = {
+        booting = true,
+        destroy = function()
+            if not alive then return end
+            alive = false
+            running = false
+            fileFlush()
+            for _, c in ipairs(inConns) do pcall(function() c:Disconnect() end) end
+            inConns = {}
+            if uiConns then
+                for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+                uiConns = {}
+            end
+            if hookedNamecall then
+                pcall(function()
+                    local mt = getrawmetatable(game)
+                    if type(setreadonly) == "function" then setreadonly(mt, false) end
+                    if mt.__namecall == hookedNamecall then mt.__namecall = oldNamecall end
+                    if type(setreadonly) == "function" then setreadonly(mt, true) end
+                end)
+                hookedNamecall = nil
+            elseif type(hookmetamethod) == "function" and oldNamecall then
+                pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
+            end
+            if gui then pcall(function() gui:Destroy() end) end
+            if _G.StOrielProbe == EM then _G.StOrielProbe = nil end
+            if type(getgenv) == "function" then
+                pcall(function()
+                    local g = getgenv()
+                    if g.StOrielProbe == EM then
+                        g.StOrielProbe = nil
+                        g.StOrielProbeStatus = nil
+                        g.StOrielProbeSave = nil
+                        g.StOrielProbeStop = nil
+                    end
+                end)
+            end
+        end,
+    }
+    _G.StOrielProbe = EM
+    if type(getgenv) == "function" then
+        pcall(function() getgenv().StOrielProbe = EM end)
+    end
+end
+
 -- ================= 原生 UI =================
 
 local C_BG    = Color3.fromRGB(18, 18, 24)
@@ -3538,7 +3749,7 @@ local C_ON    = Color3.fromRGB(30, 110, 70)
 local C_ACC   = Color3.fromRGB(90, 200, 255)
 local C_TXT   = Color3.fromRGB(232, 232, 240)
 
-local gui = Instance.new("ScreenGui")
+gui = Instance.new("ScreenGui")
 gui.Name = "StOriel_Probe"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 999
@@ -3786,7 +3997,7 @@ bindDrag(cap, "cap")
 bindDrag(head, "panel")
 bindDrag(grip, "grip")
 
-local uiConns = {}
+uiConns = {}
 uiConns[#uiConns + 1] = UIS.InputChanged:Connect(function(inp)
     if not drag then return end
     if inp.UserInputType ~= Enum.UserInputType.MouseMovement
@@ -3889,7 +4100,7 @@ refreshBtns()
 
 local lastCap = ""
 local lastGc = 0
-local running = true
+local lastRenderWarn = 0
 
 task.spawn(function()
     while running do
@@ -3951,14 +4162,19 @@ task.spawn(function()
             scroll.CanvasPosition = Vector2.new(0, math.max(0, scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y))
         end)
         if not ok and err then
-            warn("[Probe] render: " .. tostring(err))
+            local wnow = os.clock()
+            if wnow - lastRenderWarn > 5 then
+                lastRenderWarn = wnow
+                warn("[Probe] render: " .. tostring(err))
+            end
         end
     end
 end)
 
 -- ================= 对外接口 =================
 
-_G.StOrielProbe = {
+local API
+API = {
     state = ST,
     cfg = CFG,
     buf = BUF,
@@ -3988,16 +4204,20 @@ _G.StOrielProbe = {
             end)
             -- oldNamecall 不清: 万一上层还压着别的 hook, wrapper 的 alive=false 分支还能直通
             hookedNamecall = nil
+        elseif type(hookmetamethod) == "function" and oldNamecall then
+            pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
         end
         pcall(function() gui:Destroy() end)
-        _G.StOrielProbe = nil
+        if _G.StOrielProbe == API then _G.StOrielProbe = nil end
         if type(getgenv) == "function" then
             pcall(function()
                 local g = getgenv()
-                g.StOrielProbe = nil
-                g.StOrielProbeStatus = nil
-                g.StOrielProbeSave = nil
-                g.StOrielProbeStop = nil
+                if g.StOrielProbe == API then
+                    g.StOrielProbe = nil
+                    g.StOrielProbeStatus = nil
+                    g.StOrielProbeSave = nil
+                    g.StOrielProbeStop = nil
+                end
             end)
         end
     end,
@@ -4027,7 +4247,7 @@ if type(getgenv) == "function" then
     end)
 end
 
-print("[Probe] 就绪 v7(含形状通道), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) ..
+print("[Probe] 就绪 v8(含形状通道), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) ..
     ", 文件=" .. tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))))
 end)
 

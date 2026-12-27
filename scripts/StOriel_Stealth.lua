@@ -1,5 +1,5 @@
 --[[
-    StOriel Stealth v4 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
+    StOriel Stealth v5 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
     运行环境: 任意 Roblox Lua 执行器; 与 StOriel_Hub 可同时运行 (namecall 链式叠加)
     建议加载顺序: 先 Stealth, 再 Hub, 最后 Probe(可选) —— 卸载 Hub 时 Hook 会回落到 Stealth
 
@@ -13,6 +13,9 @@
       5. 告警: 入站文本(含一层嵌套表)出现检测字样; 强词(kicked/exploit detected)立刻确认,
          弱词(anticheat/auto-ban 等公告常见词) 8 秒内二次命中才确认, 防欢迎公告误触 → 自动关 Hub 开关
       6. 可选: freezeLocalAC=true 时把 PlayerScripts/ReplicatedFirst 里名字可疑的 LocalScript 置 Disabled
+    v5 修复: 装 hook 前先确认 __namecall 真是函数(否则拒绝安装, 走 hookmetamethod 兜底, 避免旧值
+             nil 导致全游戏方法调用返回 nil); 传送链步数封顶 60 段; 告警文本递归两层; Unreliable
+             事件不再用 IsA 过滤; 告警关 Hub 只改布尔开关; 传送链中止可恢复
     卸载: _G.StOrielStealth.destroy()
 ]]
 
@@ -265,8 +268,8 @@ local function stopHub()
         pcall(function() h = getgenv().StOrielHub end)
     end
     if h and type(h.state) == "table" then
-        for k in pairs(h.state) do
-            if k ~= "showHud" then h.state[k] = false end
+        for k, v in pairs(h.state) do
+            if k ~= "showHud" and type(v) == "boolean" then h.state[k] = false end
         end
         return true
     end
@@ -335,7 +338,11 @@ local function scanValue(v, depth)
         scanText(v)
     elseif depth > 0 and type(v) == "table" then
         for _, x in pairs(v) do
-            if type(x) == "string" then scanText(x) end
+            if type(x) == "string" then
+                scanText(x)
+            elseif type(x) == "table" and depth > 1 then
+                scanValue(x, depth - 1)   -- 再往里一层, 防远端把文本包在子表里
+            end
         end
     end
 end
@@ -346,18 +353,23 @@ local function bindAlert(remote)
         stealthConns[#stealthConns + 1] = remote.OnClientEvent:Connect(function(...)
             local args = table.pack(...)
             for i = 1, args.n do
-                scanValue(args[i], 1)
+                scanValue(args[i], 2)
             end
         end)
     end)
 end
 bindAlert(PE)
-if UE and UE:IsA("RemoteEvent") then bindAlert(UE) end
+if UE then bindAlert(UE) end   -- UnreliableRemoteEvent 不是 RemoteEvent 子类, 直接挂, pcall 兜底
 
 -- ================= 传送拆段 =================
 
+local MAX_STEPS = 60   -- 单次传送最多拆 60 段 (~2700 studs), 再多直接拒绝防递归刷屏
+
 local function handleTeleport(cf, charArg, idArg)
-    if tpBusy then return false end     -- 上一段链还没走完, 所有 charPivotTo 一律丢弃
+    if tpBusy then
+        STAT.throttledBy["charPivotTo"] = (STAT.throttledBy["charPivotTo"] or 0) + 1
+        return false
+    end
     local c = nil
     if typeof(charArg) == "Instance" and charArg:IsA("Model") then c = charArg end
     if not c then c = LP.Character end
@@ -373,7 +385,13 @@ local function handleTeleport(cf, charArg, idArg)
     if dist <= maxTP then return true end
 
     STAT.tpBlocked = STAT.tpBlocked + 1
-    if not CFG.tpChain or not oldNamecall then
+    if not CFG.tpChain or type(oldNamecall) ~= "function" then
+        STAT.throttledBy["charPivotTo"] = (STAT.throttledBy["charPivotTo"] or 0) + 1
+        return false
+    end
+
+    local steps = math.ceil(dist / (maxTP * 0.9))
+    if steps > MAX_STEPS then
         STAT.throttledBy["charPivotTo"] = (STAT.throttledBy["charPivotTo"] or 0) + 1
         return false
     end
@@ -384,13 +402,12 @@ local function handleTeleport(cf, charArg, idArg)
     local targetPos = cf.Position
     local rot = cf.Rotation
     local id = tonumber(idArg) or 0
-    local steps = math.ceil(dist / (maxTP * 0.9))
     local charRef = c
 
     task.spawn(function()
         local ok, err = pcall(function()
             for i = 1, steps do
-                task.wait(hopDelay * (0.9 + math.random() * 0.2))
+                task.wait(hopDelay * (0.8 + math.random() * 0.4))
                 if not alive then break end
                 if charRef.Parent == nil then break end
                 local frac = i / steps
@@ -401,10 +418,12 @@ local function handleTeleport(cf, charArg, idArg)
                 -- 注意: oldNamecall 只在 hook 回调内有效, 异步里调会丢方法名;
                 -- 这里置 tpInternal 走正常 :FireServer, wrapper 见到标志直接放行
                 tpInternal = true
-                pcall(function() PE:FireServer("charPivotTo", hop, charRef, id) end)
+                local okHop, hopErr = pcall(function() PE:FireServer("charPivotTo", hop, charRef, id) end)
                 tpInternal = false
+                if not okHop then error(hopErr) end
             end
         end)
+        tpInternal = false   -- 无论如何复位, 防止异常路径卡住整个 wrapper
         tpBusy = false
         if not ok then warn("[Stealth] tp chain: " .. tostring(err)) end
     end)
@@ -474,7 +493,9 @@ end
 do
     local ok = pcall(function()
         local mt = getrawmetatable(game)
-        oldNamecall = mt.__namecall
+        local prev = mt.__namecall
+        if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
+        oldNamecall = prev
         local fn = wrapper
         if type(newcclosure) == "function" then
             local okn, w = pcall(newcclosure, wrapper)
@@ -499,8 +520,11 @@ do
             hookedNamecall = nil
             hookOK = true
             STAT.hookMode = "hookmetamethod"
+        elseif ok2 == false then
+            warn("[Stealth] hookmetamethod 失败: " .. tostring(old))
         end
     end
+    if not hookOK then warn("[Stealth] __namecall hook 没装上: 吞上报/限频/传送拆段都不会生效, 进游戏再重跑") end
 end
 
 if CFG.downgradeRules then downgradeRules() end
@@ -523,7 +547,8 @@ task.spawn(function()
     end
 end)
 
-local API = {
+local API
+API = {
     cfg = CFG,
     stat = STAT,
     resetCache = function()
@@ -557,10 +582,12 @@ local API = {
         if type(getgenv) == "function" then
             pcall(function()
                 local g = getgenv()
-                if g.StOrielStealth == API then g.StOrielStealth = nil end
-                g.StOrielStealthStatus = nil
-                g.StOrielStealthStop = nil
-                g.StOrielStealthPanic = nil
+                if g.StOrielStealth == API then
+                    g.StOrielStealth = nil
+                    g.StOrielStealthStatus = nil
+                    g.StOrielStealthStop = nil
+                    g.StOrielStealthPanic = nil
+                end
             end)
         end
         print(string.format("[Stealth] 已卸载 hook=%s blocked=%d throttled=%d tp=%d/%d quiet=%d alerts=%d",
@@ -598,6 +625,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Stealth] 就绪 v4 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
+print(string.format("[Stealth] 就绪 v5 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
     tostring(hookOK), STAT.hookMode, scanCount, tostring(GA ~= nil),
     CFG.tpChain and "开" or "关", tostring(STAT.rulesTouched), STAT.scriptsOff))

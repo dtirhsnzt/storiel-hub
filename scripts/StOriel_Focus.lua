@@ -1,8 +1,8 @@
 --[[
-    StOriel Focus v1 · 圣奥里 (StOriel) 定向抓包器（只抓 v6 新功能还缺的协议）
+    StOriel Focus v2 · 圣奥里 (StOriel) 定向抓包器（只抓新功能还缺的协议）
     已抓过的 verb 不再记录；只记三类:
       1) ChangeMoney 整条 remote 的所有调用            (商店 / 买卖: 至今 0 条调用)
-      2) FOCUS 表内的 verb 全参数样本                  (v6 新功能用到的已知 verb:
+      2) FOCUS 表内的 verb 全参数样本                  (v7 新功能用到的已知 verb:
             combatMode / wantedPointsReason / bullet / damage / takeDamage /
             modifyInventory / propertyListener / vehicle /
             hideCharacterLocation / handcuff / hackingMinigame / enterVehicle)
@@ -10,6 +10,10 @@
     写入: 抓包数据/StOriel_focus.log (追加, 多路径回退), 面板显示最近行
     胶囊: 拖动移位, 单击展开/收起; 标题栏拖动面板
     用法: 进游戏跑本脚本 → 按面板清单动作 → 「落盘」→ 把 log 发出来
+    v2 修复: hook 安装前校验 __namecall + hookmetamethod 兜底; 不再用 checkcaller 跳过执行器
+             线程(否则 Hub 新功能按钮发出的 combatMode/hideCharacterLocation 等全被抓包器漏掉);
+             RET 行改走统一缓冲(受 maxBuf 限制且会触发重绘); 完整 label 精确判定; 分块写失败
+             保留未写尾段; API 闭包自引用作用域修正; 销毁只清仍指向自己的全局
     卸载: _G.StOrielFocus.destroy()
 ]]
 
@@ -17,13 +21,15 @@ local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
 
--- 重复执行先卸旧实例
+-- 重复执行先卸旧实例 (_G 与 getgenv 都查, 兼容应急实例)
 pcall(function()
     if type(getgenv) == "function" then
         local old = getgenv().StOrielFocus
         if type(old) == "table" and type(old.destroy) == "function" then old.destroy() end
     end
 end)
+local oldG = rawget(_G, "StOrielFocus")
+if type(oldG) == "table" and type(oldG.destroy) == "function" then pcall(oldG.destroy) end
 
 local FS = {
     append = type(appendfile) == "function" and appendfile or nil,
@@ -54,7 +60,7 @@ local ST = {
 }
 
 -- ================= 已抓过的 verb（不重复抓） =================
--- 来源同 Probe v7：12-22 ~ 12-26 全部抓包
+-- 来源同 Probe：12-22 ~ 12-26 全部抓包
 
 local KNOWN_VERBS = {
     PlayerEvent = {
@@ -124,10 +130,6 @@ local function shortLabel(d)
     return d.Name
 end
 
-local function baseLabel(label)
-    return label:match("([^.]+)$") or label
-end
-
 local function collect()
     for _, d in ipairs(RS:GetDescendants()) do
         local cn = d.ClassName
@@ -135,7 +137,7 @@ local function collect()
             local label = shortLabel(d)
             targets[d] = label
             if (cn == "RemoteEvent" or cn == "UnreliableRemoteEvent")
-                and not KNOWN_LABELS[baseLabel(label)] then
+                and not KNOWN_LABELS[label] then
                 evList[#evList + 1] = { remote = d, label = label }
             end
         end
@@ -145,10 +147,9 @@ collect()
 
 -- 只给"整条 remote 要抓"或"新 remote"挂 IN 监听, PE/UE 的 IN 全是已知噪声
 local function wantIN(label)
-    local base = baseLabel(label)
-    if SPECIAL_REMOTES[base] then return true end
-    if KNOWN_LABELS[base] then return false end
-    if base == "PlayerEvent" or base == "PlayerFunc" or base == "UnreliableEvent" then return false end
+    if SPECIAL_REMOTES[label] then return true end
+    if KNOWN_LABELS[label] then return false end
+    if label == "PlayerEvent" or label == "PlayerFunc" or label == "UnreliableEvent" then return false end
     for _, s in ipairs(KNOWN_NOISE) do
         if label:find(s, 1, true) then return false end
     end
@@ -159,18 +160,17 @@ end
 
 -- 返回: SPECIAL(ChangeMoney) / FOCUS(目标verb) / NEWV(新verb) / NEWR(新remote) / nil(已抓过, 不记)
 local function decide(label, verb)
-    local base = baseLabel(label)
-    if SPECIAL_REMOTES[base] then return "SPECIAL" end
-    if KNOWN_LABELS[base] then return nil end
+    if SPECIAL_REMOTES[label] then return "SPECIAL" end
+    if KNOWN_LABELS[label] then return nil end
     for _, s in ipairs(KNOWN_NOISE) do
         if label:find(s, 1, true) then return nil end
     end
-    local fset = FOCUS[base]
+    local fset = FOCUS[label]
     if fset and type(verb) == "string" and fset[verb] then return "FOCUS" end
-    local kset = KNOWN[base]
+    local kset = KNOWN[label]
     if not kset then
-        if base == "PlayerEvent" or base == "PlayerFunc" or base == "UnreliableEvent" then
-            return nil   -- 这三个 remote 的未知 label 形态不会出现, 保守跳过
+        if label == "PlayerEvent" or label == "PlayerFunc" or label == "UnreliableEvent" then
+            return nil   -- 这三个 remote 的未知 label 形态不会出现, 保守跳过; 嵌套新 remote 走 NEWR
         end
         return "NEWR"
     end
@@ -269,10 +269,10 @@ local function writeChunked(p, data)
     local pos, len = 1, #data
     while pos <= len do
         local piece = data:sub(pos, math.min(pos + CFG.chunk - 1, len))
-        if not fileAppend(p, piece) then return false end
-        pos = pos + CFG.chunk
+        if not fileAppend(p, piece) then return false, pos - 1 end
+        pos = pos + #piece
     end
-    return true
+    return true, len
 end
 
 local function ensureDir(p)
@@ -295,12 +295,17 @@ local function fileFlush()
     if #FILE.pending == 0 then return true end
     if not FILE.path then return false end
     local text = table.concat(FILE.pending)
-    if writeChunked(FILE.path, text) then
+    local okW, written = writeChunked(FILE.path, text)
+    if okW then
         FILE.wrote = FILE.wrote + #FILE.pending
         FILE.pending = {}
         return true
     end
     FILE.errCount = FILE.errCount + 1
+    if written and written > 0 then
+        local rest = text:sub(written + 1)
+        FILE.pending = rest ~= "" and { rest } or {}
+    end
     if #FILE.pending > 1000 then
         local drop = #FILE.pending - 500
         for _ = 1, drop do table.remove(FILE.pending, 1) end
@@ -350,17 +355,22 @@ local function dup(key)
     return false
 end
 
+local function pushBuf(line)
+    BUF[#BUF + 1] = { line = line, lower = line:lower() }
+    if #BUF > CFG.maxBuf then
+        table.remove(BUF, 1)
+        STAT.dropped = STAT.dropped + 1
+    end
+    dirty = true
+end
+
 local function addLine(kind, dir, label, method, args)
     local head = label
     if method then head = label .. ":" .. method end
     local line = string.format("[%s] [%s] %s %s(%s)",
         os.date("%H:%M:%S"), kind, dir, head, joinArgs(args))
     if #line > 700 then line = line:sub(1, 697) .. "..." end
-    BUF[#BUF + 1] = { line = line, lower = line:lower() }
-    if #BUF > CFG.maxBuf then
-        table.remove(BUF, 1)
-        STAT.dropped = STAT.dropped + 1
-    end
+    pushBuf(line)
     STAT.hits = STAT.hits + 1
     STAT.byKind[kind] = (STAT.byKind[kind] or 0) + 1
     dirty = true
@@ -374,61 +384,81 @@ end
 local oldNamecall, hookedNamecall = nil, nil
 local hookOK, alive = false, true
 local hookErrs = 0
+local running = true       -- 提前声明, 应急/正常 destroy 都能停掉渲染循环
+local gui, uiConns         -- UI 构建中途报错也能收尾
 
 do
-    local ok = pcall(function()
-        local mt = getrawmetatable(game)
-        oldNamecall = mt.__namecall
-        local function wrapper(self, ...)
-            if not alive or not oldNamecall then
-                if oldNamecall then return oldNamecall(self, ...) end
-                return nil
-            end
-            if type(checkcaller) == "function" and checkcaller() then
-                return oldNamecall(self, ...)
-            end
-            local method = getnamecallmethod()
-            if (method == "FireServer" or method == "InvokeServer") and targets[self] then
-                local label = targets[self]
-                local args = table.pack(...)
-                local kind = decide(label, args[1])
-                if kind and ST.rec then
-                    local key = label .. ":" .. method .. ":" .. tostring(args[1])
-                    if not dup(key) and hookErrs < 100 then
-                        local okA = pcall(addLine, kind, "OUT", label, method, args)
-                        if not okA then hookErrs = hookErrs + 1 end
-                        if method == "InvokeServer" then
-                            local rets = table.pack(oldNamecall(self, ...))
-                            if ST.fileOn and hookErrs < 100 then
-                                pcall(function()
-                                    local retLine = string.format("[%s] [%s] RET %s:%s(%s) -> (%s)",
-                                        os.date("%H:%M:%S"), kind, label, method,
-                                        tostring(args[1]), joinArgs(rets))
+    local function wrapper(self, ...)
+        if not alive or not oldNamecall then
+            if oldNamecall then return oldNamecall(self, ...) end
+            return nil
+        end
+        local method = getnamecallmethod()
+        if (method == "FireServer" or method == "InvokeServer") and targets[self] then
+            local label = targets[self]
+            local args = table.pack(...)
+            local kind = decide(label, args[1])
+            if kind and ST.rec then
+                local key = label .. ":" .. method .. ":" .. tostring(args[1])
+                if not dup(key) and hookErrs < 100 then
+                    local okA = pcall(addLine, kind, "OUT", label, method, args)
+                    if not okA then hookErrs = hookErrs + 1 end
+                    if method == "InvokeServer" then
+                        local rets = table.pack(oldNamecall(self, ...))
+                        if ST.fileOn and hookErrs < 100 then
+                            local okR = pcall(function()
+                                local retLine = string.format("[%s] [%s] RET %s:%s(%s) -> (%s)",
+                                    os.date("%H:%M:%S"), kind, label, method,
+                                    tostring(args[1]), joinArgs(rets))
+                                if ST.rec then
+                                    pushBuf(retLine)
                                     fileQueue(retLine)
-                                    BUF[#BUF + 1] = { line = retLine, lower = retLine:lower() }
-                                end)
-                            end
-                            return table.unpack(rets, 1, rets.n)
+                                end
+                            end)
+                            if not okR then hookErrs = hookErrs + 1 end
                         end
+                        return table.unpack(rets, 1, rets.n)
                     end
                 end
-                if method == "InvokeServer" then
-                    local rets = table.pack(oldNamecall(self, ...))
-                    return table.unpack(rets, 1, rets.n)
-                end
             end
-            return oldNamecall(self, ...)
+            if method == "InvokeServer" then
+                local rets = table.pack(oldNamecall(self, ...))
+                return table.unpack(rets, 1, rets.n)
+            end
         end
-        hookedNamecall = wrapper
+        return oldNamecall(self, ...)
+    end
+    local ok = pcall(function()
+        local mt = getrawmetatable(game)
+        local prev = mt.__namecall
+        if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
+        oldNamecall = prev
+        local fn = wrapper
         if type(newcclosure) == "function" then
             local okn, w = pcall(newcclosure, wrapper)
-            if okn and type(w) == "function" then hookedNamecall = w end
+            if okn and type(w) == "function" then fn = w end
         end
         if type(setreadonly) == "function" then setreadonly(mt, false) end
-        mt.__namecall = hookedNamecall
+        mt.__namecall = fn
         if type(setreadonly) == "function" then setreadonly(mt, true) end
+        hookedNamecall = fn
     end)
     hookOK = ok
+    if not ok and type(hookmetamethod) == "function" then
+        local ok2, old = pcall(function()
+            return hookmetamethod(game, "__namecall", function(self, ...)
+                return wrapper(self, ...)
+            end)
+        end)
+        if ok2 and type(old) == "function" then
+            oldNamecall = old
+            hookedNamecall = nil
+            hookOK = true
+        elseif ok2 == false then
+            warn("[Focus] hookmetamethod 失败: " .. tostring(old))
+        end
+    end
+    if not hookOK then warn("[Focus] __namecall hook 没装上: 出站抓不到, 只剩入站") end
 end
 
 -- IN 监听
@@ -438,7 +468,6 @@ for _, e in ipairs(evList) do
         pcall(function()
             inConns[#inConns + 1] = e.remote.OnClientEvent:Connect(function(...)
                 if not ST.rec then return end
-                if type(checkcaller) == "function" and checkcaller() then return end
                 local label = e.label
                 local kind = decide(label, nil)
                 if not kind then return end
@@ -448,6 +477,53 @@ for _, e in ipairs(evList) do
                 if not okA and hookErrs < 100 then hookErrs = hookErrs + 1 end
             end)
         end)
+    end
+end
+
+-- 启动中途出错(UI 构建异常等)时的应急出口
+do
+    local EM
+    EM = {
+        booting = true,
+        destroy = function()
+            if not alive then return end
+            alive = false
+            running = false
+            fileFlush()
+            for _, c in ipairs(inConns) do pcall(function() c:Disconnect() end) end
+            inConns = {}
+            if uiConns then
+                for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+                uiConns = {}
+            end
+            if hookedNamecall then
+                pcall(function()
+                    local mt = getrawmetatable(game)
+                    if type(setreadonly) == "function" then setreadonly(mt, false) end
+                    if mt.__namecall == hookedNamecall then mt.__namecall = oldNamecall end
+                    if type(setreadonly) == "function" then setreadonly(mt, true) end
+                end)
+                hookedNamecall = nil
+            elseif type(hookmetamethod) == "function" and oldNamecall then
+                pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
+            end
+            if gui then pcall(function() gui:Destroy() end) end
+            if _G.StOrielFocus == EM then _G.StOrielFocus = nil end
+            if type(getgenv) == "function" then
+                pcall(function()
+                    local g = getgenv()
+                    if g.StOrielFocus == EM then
+                        g.StOrielFocus = nil
+                        g.StOrielFocusStatus = nil
+                        g.StOrielFocusStop = nil
+                    end
+                end)
+            end
+        end,
+    }
+    _G.StOrielFocus = EM
+    if type(getgenv) == "function" then
+        pcall(function() getgenv().StOrielFocus = EM end)
     end
 end
 
@@ -461,7 +537,7 @@ local C_ON    = Color3.fromRGB(30, 110, 70)
 local C_ACC   = Color3.fromRGB(255, 200, 80)
 local C_TXT   = Color3.fromRGB(232, 232, 240)
 
-local gui = Instance.new("ScreenGui")
+gui = Instance.new("ScreenGui")
 gui.Name = "StOriel_Focus"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 997
@@ -643,7 +719,7 @@ end
 bindDrag(cap, "cap")
 bindDrag(head, "panel")
 
-local uiConns = {}
+uiConns = {}
 uiConns[#uiConns + 1] = UIS.InputChanged:Connect(function(inp)
     if not drag then return end
     if inp.UserInputType ~= Enum.UserInputType.MouseMovement
@@ -716,7 +792,7 @@ refreshBtns()
 
 local lastCap = ""
 local lastGc = 0
-local running = true
+local lastRenderWarn = 0
 
 task.spawn(function()
     while running do
@@ -773,14 +849,19 @@ task.spawn(function()
             end
         end)
         if not ok and err then
-            warn("[Focus] render: " .. tostring(err))
+            local wnow = os.clock()
+            if wnow - lastRenderWarn > 5 then
+                lastRenderWarn = wnow
+                warn("[Focus] render: " .. tostring(err))
+            end
         end
     end
 end)
 
 -- ================= 对外接口 =================
 
-local API = {
+local API
+API = {
     state = ST,
     cfg = CFG,
     buf = BUF,
@@ -809,15 +890,19 @@ local API = {
                 if type(setreadonly) == "function" then setreadonly(mt, true) end
             end)
             hookedNamecall = nil
+        elseif type(hookmetamethod) == "function" and oldNamecall then
+            pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end)
         end
         pcall(function() gui:Destroy() end)
         if _G.StOrielFocus == API then _G.StOrielFocus = nil end
         if type(getgenv) == "function" then
             pcall(function()
                 local g = getgenv()
-                if g.StOrielFocus == API then g.StOrielFocus = nil end
-                g.StOrielFocusStatus = nil
-                g.StOrielFocusStop = nil
+                if g.StOrielFocus == API then
+                    g.StOrielFocus = nil
+                    g.StOrielFocusStatus = nil
+                    g.StOrielFocusStop = nil
+                end
             end)
         end
     end,
@@ -842,6 +927,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Focus] 就绪 v1, hook=%s, remote=%d, 文件=%s",
+print(string.format("[Focus] 就绪 v2, hook=%s, remote=%d, 文件=%s",
     tostring(hookOK), #evList,
     tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr)))))
