@@ -1,5 +1,5 @@
 --[[
-    StOriel Probe v8 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 精简优化版
+    StOriel Probe v10 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 自带反作弊绕过 · 自动排除旧数据
     胶囊: 拖动移位; 单击 展开/收起 面板(带缩放动画); 面板右下角 ◢ 拖拽改大小
     抓取: ReplicatedStorage 下所有 RemoteEvent / RemoteFunction / UnreliableRemoteEvent
           出站(FireServer/InvokeServer) + 返回(InvokeServer -> RET) + 入站(OnClientEvent)
@@ -13,6 +13,9 @@
     v8 修复: hook 安装前校验 __namecall 真为函数(防 nil 让全游戏调用返回 nil)+hookmetamethod 兜底;
              分块写到一半失败时保留未写部分, 重试不再重复追加; 已知判定改用完整 label,
              防嵌套 remote 被按尾名误判成已抓; 销毁时只清仍指向自己的全局引用
+    v9 新增: 启动时自动加载 StOriel_Stealth(反作弊绕过层), 已加载则复用; 可用 StOrielCaptureCfg 关闭/改地址
+    v10 新增: 已抓过的 verb / 噪声 remote(HandshakeSystem) 自动排除更彻底 —— 已知 verb 首次出现只记基线
+             不写文件, 只有参数形状真的变了才写一行 [SHAPE]; 面板/文件都不再出现已抓过的原始协议
     卸载: _G.StOrielProbe.destroy()
 ]]
 
@@ -35,6 +38,41 @@ local oldGProbe = rawget(_G, "StOrielProbe")
 if type(oldGProbe) == "table" and type(oldGProbe.destroy) == "function" then pcall(oldGProbe.destroy) end
 
 -- 启动时先抓住执行器的文件 API, 之后游戏侧再改全局也不影响写文件
+-- ================= 反作弊绕过 (Stealth) 自动加载 =================
+-- 抓包前先把圣奥里反作弊绕过层装上(吞上报/限频/传送拆段/告警静默), 已有则直接复用
+-- 可通过 getgenv().StOrielCaptureCfg = { loadStealth = false, stealthUrl = "..." } 覆盖
+local function __ensureStealth()
+    local g = _G
+    if type(getgenv) == "function" then
+        local ok, env = pcall(getgenv)
+        if ok and type(env) == "table" then g = env end
+    end
+    local cfg = rawget(g, "StOrielCaptureCfg") or rawget(_G, "StOrielCaptureCfg") or {}
+    if cfg.loadStealth == false then return "已关闭(StOrielCaptureCfg.loadStealth=false)" end
+    if type(rawget(g, "StOrielStealth") or rawget(_G, "StOrielStealth")) == "table" then
+        return "已有 Stealth, 直接复用"
+    end
+    local url = cfg.stealthUrl or "https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_Stealth.lua"
+    local src = nil
+    local okh, body = pcall(function() return game:HttpGet(url) end)
+    if okh and type(body) == "string" and #body > 500 then src = body end
+    if not src then
+        for _, p in ipairs({ "scripts/StOriel_Stealth.lua", "StOriel_Stealth.lua", "Delta/Workspace/scripts/StOriel_Stealth.lua" }) do
+            local okr, r = pcall(readfile, p)
+            if okr and type(r) == "string" and #r > 500 then src = r break end
+        end
+    end
+    if not src then return "跳过(没拿到 Stealth 源码, 检查网络/本地文件)" end
+    if type(loadstring) ~= "function" then return "跳过(执行器没有 loadstring)" end
+    local fn, err = loadstring(src, "=StOriel_Stealth")
+    if type(fn) ~= "function" then return "失败(编译): " .. tostring(err) end
+    local okr, rerr = pcall(fn)
+    if not okr then return "失败(运行): " .. tostring(rerr) end
+    if type(rawget(g, "StOrielStealth") or rawget(_G, "StOrielStealth")) == "table" then return "OK" end
+    return "已执行但未产出 StOrielStealth"
+end
+local __stealthState = __ensureStealth()
+
 local FS = {
     write  = writefile,
     append = appendfile,
@@ -98,8 +136,8 @@ local KNOWN_LABELS = {
     AccessData = true,
 }
 
--- 名字含这些子串的 remote 也跳过 (纯报错噪声)
-local KNOWN_NOISE = { "ReportGoogleAnalyticsEvent" }
+-- 名字含这些子串的 remote 也跳过 (纯报错/握手噪声, 无功能价值)
+local KNOWN_NOISE = { "ReportGoogleAnalyticsEvent", "HandshakeSystem" }
 
 local KNOWN = {}
 for label, list in pairs(KNOWN_VERBS) do
@@ -370,6 +408,7 @@ local hookErrs = 0
 local shapeSig = {}   -- [key] = 上次签名
 local shapeAt  = {}   -- [key] = 上次检测时间
 local shapeNew = 0
+local shapeBase = {}  -- [key] = 首次见到的基线签名(只存不写, 排除已抓过的数据)
 
 local function argSig(v, depth, keepStr)
     local t = typeof(v)
@@ -423,6 +462,12 @@ local function emitShape(dir, label, method, verb, args)
 
     local sig = sigOf(args, from, keepFirst)
     if #sig > 300 then sig = sig:sub(1, 297) .. "..." end
+    -- 首次见到: 只记基线, 不写文件/面板(已抓过的数据自动排除)
+    if shapeBase[key] == nil then
+        shapeBase[key] = sig
+        shapeSig[key] = sig
+        return false
+    end
     if shapeSig[key] == sig then return false end
     shapeSig[key] = sig
     shapeNew = shapeNew + 1
@@ -1131,5 +1176,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print("[Probe] 就绪 v8(含形状通道), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) ..
-    ", 文件=" .. tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))))
+print("[Probe] 就绪 v10(含形状通道 + 自动 Stealth + 旧数据排除), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) .. 
+    ", 文件=" .. tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))) ..
+    ", 反作弊绕过=" .. tostring(__stealthState))

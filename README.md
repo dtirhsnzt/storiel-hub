@@ -1,4 +1,4 @@
-# xloy · 圣奥里 (StOriel) 工具集
+# xloy付费版 · 圣奥里 (StOriel) 工具集
 
 仓库：<https://github.com/dtirhsnzt/storiel-hub>
 
@@ -203,8 +203,8 @@ git add . && git commit -m "update scripts" && git push
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
 | `StOriel_Stealth.lua` | v6 | v5 + 修复 setStaminaOrFood/ragdoll/starving/tired 限频（0.05s），体力锁 100 不再被限频吞掉往下掉 |
 | `StOriel_Hub.lua` | v9 | 新增「移动」页签：移速修改 / 跳跃力强化 / 无限跳 / 飞行 / 穿墙 Noclip / 全亮 Fullbright，关闭或卸载自动还原；去掉监控页抓包器入口（抓包器单独使用）；其余同 v7/v8 |
-| `StOriel_Focus.lua` | v2 | 只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote；不再用 checkcaller 漏掉执行器线程调用（Hub 按钮能抓到）；RET 统一入缓冲；分块写失败不重复；启动失败应急出口 |
-| `StOriel_Probe.lua` | v8 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退；完整 label 精确判定、分块失败续写、hook 兜底、启动失败应急出口 |
+| `StOriel_Focus.lua` | v4 | 只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote；自动排除已抓过/重复形状（同 key 同形状最多 3 条）+ HandshakeSystem 噪声；启动自动加载 Stealth |
+| `StOriel_Probe.lua` | v10 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退；已知 verb 首次只记基线不写文件（旧数据自动排除），只有形状变了才写 `[SHAPE]`；排除 HandshakeSystem 噪声 + 自动加载 Stealth |
 | `StOriel_AllInOne.lua` | v3 | Stealth v6 + Hub v8 两段合并（不含抓包器） |
 
 ## 许可

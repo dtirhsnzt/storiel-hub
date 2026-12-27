@@ -1,5 +1,5 @@
 --[[
-    StOriel Focus v2 · 圣奥里 (StOriel) 定向抓包器（只抓新功能还缺的协议）
+    StOriel Focus v4 · 圣奥里 (StOriel) 定向抓包器（只抓新功能还缺的协议，自带反作弊绕过，自动排除旧数据）
     已抓过的 verb 不再记录；只记三类:
       1) ChangeMoney 整条 remote 的所有调用            (商店 / 买卖: 至今 0 条调用)
       2) FOCUS 表内的 verb 全参数样本                  (v7 新功能用到的已知 verb:
@@ -14,6 +14,9 @@
              线程(否则 Hub 新功能按钮发出的 combatMode/hideCharacterLocation 等全被抓包器漏掉);
              RET 行改走统一缓冲(受 maxBuf 限制且会触发重绘); 完整 label 精确判定; 分块写失败
              保留未写尾段; API 闭包自引用作用域修正; 销毁只清仍指向自己的全局
+    v3 新增: 启动时自动加载 StOriel_Stealth(反作弊绕过层), 已加载则复用; 可用 StOrielCaptureCfg 关闭/改地址
+    v4 新增: 自动排除已抓过/没用的数据 —— 同 key 同参数形状最多记 3 条样本, 超出的自动跳过;
+             HandshakeSystem 等噪声 remote 一并排除; 只留 FOCUS/SPECIAL/新 verb/新 remote
     卸载: _G.StOrielFocus.destroy()
 ]]
 
@@ -31,6 +34,41 @@ end)
 local oldG = rawget(_G, "StOrielFocus")
 if type(oldG) == "table" and type(oldG.destroy) == "function" then pcall(oldG.destroy) end
 
+-- ================= 反作弊绕过 (Stealth) 自动加载 =================
+-- 抓包前先把圣奥里反作弊绕过层装上(吞上报/限频/传送拆段/告警静默), 已有则直接复用
+-- 可通过 getgenv().StOrielCaptureCfg = { loadStealth = false, stealthUrl = "..." } 覆盖
+local function __ensureStealth()
+    local g = _G
+    if type(getgenv) == "function" then
+        local ok, env = pcall(getgenv)
+        if ok and type(env) == "table" then g = env end
+    end
+    local cfg = rawget(g, "StOrielCaptureCfg") or rawget(_G, "StOrielCaptureCfg") or {}
+    if cfg.loadStealth == false then return "已关闭(StOrielCaptureCfg.loadStealth=false)" end
+    if type(rawget(g, "StOrielStealth") or rawget(_G, "StOrielStealth")) == "table" then
+        return "已有 Stealth, 直接复用"
+    end
+    local url = cfg.stealthUrl or "https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_Stealth.lua"
+    local src = nil
+    local okh, body = pcall(function() return game:HttpGet(url) end)
+    if okh and type(body) == "string" and #body > 500 then src = body end
+    if not src then
+        for _, p in ipairs({ "scripts/StOriel_Stealth.lua", "StOriel_Stealth.lua", "Delta/Workspace/scripts/StOriel_Stealth.lua" }) do
+            local okr, r = pcall(readfile, p)
+            if okr and type(r) == "string" and #r > 500 then src = r break end
+        end
+    end
+    if not src then return "跳过(没拿到 Stealth 源码, 检查网络/本地文件)" end
+    if type(loadstring) ~= "function" then return "跳过(执行器没有 loadstring)" end
+    local fn, err = loadstring(src, "=StOriel_Stealth")
+    if type(fn) ~= "function" then return "失败(编译): " .. tostring(err) end
+    local okr, rerr = pcall(fn)
+    if not okr then return "失败(运行): " .. tostring(rerr) end
+    if type(rawget(g, "StOrielStealth") or rawget(_G, "StOrielStealth")) == "table" then return "OK" end
+    return "已执行但未产出 StOrielStealth"
+end
+local __stealthState = __ensureStealth()
+
 local FS = {
     append = type(appendfile) == "function" and appendfile or nil,
     write  = type(writefile) == "function" and writefile or nil,
@@ -42,7 +80,8 @@ local CFG = {
     maxBuf     = 200,
     maxShow    = 12,
     dedupGap   = 0.35,   -- 同 key 去重窗口
-    maxPerKey  = 40,     -- 同 key 每次运行最多记多少条(防自动功能刷屏)
+    maxPerKey  = 40,     -- 同 key 每次运行最多记多少条硬上限
+    maxPerSig  = 3,      -- 同 key 同参数形状最多记几条(自动排除重复数据)
     chunk      = 60000,
     maxSample  = 420,
     logPaths   = {
@@ -86,7 +125,7 @@ local KNOWN_VERBS = {
 }
 
 local KNOWN_LABELS = { AccessData = true }   -- 整条 remote 已抓过
-local KNOWN_NOISE = { "ReportGoogleAnalyticsEvent" }
+local KNOWN_NOISE = { "ReportGoogleAnalyticsEvent", "HandshakeSystem" }   -- 噪声握手不上报
 
 -- 本次要补的样本: 已知 verb 但参数需要实测确认（已抓过且确认过的不列）
 local FOCUS = {
@@ -338,6 +377,42 @@ local STAT = { hits = 0, skipped = 0, dropped = 0, byKind = { SPECIAL = 0, FOCUS
 local dirty = true
 
 local seenAt, keyCount = {}, {}
+local sigCount = {}   -- [key|sig] = 已记录次数
+local function valSig(v, depth)
+    depth = depth or 0
+    local t = typeof(v)
+    if t == "table" then
+        if depth >= 2 then return "{}" end
+        local parts, n = {}, 0
+        for k in pairs(v) do
+            n = n + 1
+            if n > 16 then parts[#parts + 1] = "..." break end
+            parts[#parts + 1] = tostring(k) .. "=" .. valSig(v[k], depth + 1)
+        end
+        table.sort(parts)
+        return "{" .. table.concat(parts, ",") .. "}"
+    elseif t == "Instance" then
+        return "I:" .. v.ClassName
+    elseif t == "string" then
+        return "s"
+    end
+    return t
+end
+local function argsSig(args)
+    local parts = {}
+    for i = 1, args.n do parts[i] = valSig(args[i]) end
+    return table.concat(parts, "|")
+end
+local function sigDup(key, args)
+    local ck = tostring(key) .. "|" .. argsSig(args)
+    local n = (sigCount[ck] or 0) + 1
+    if n > CFG.maxPerSig then
+        STAT.skipped = STAT.skipped + 1
+        return true
+    end
+    sigCount[ck] = n
+    return false
+end
 local function dup(key)
     local now = os.clock()
     local last = seenAt[key]
@@ -400,7 +475,7 @@ do
             local kind = decide(label, args[1])
             if kind and ST.rec then
                 local key = label .. ":" .. method .. ":" .. tostring(args[1])
-                if not dup(key) and hookErrs < 100 then
+                if not dup(key) and not sigDup(key, args) and hookErrs < 100 then
                     local okA = pcall(addLine, kind, "OUT", label, method, args)
                     if not okA then hookErrs = hookErrs + 1 end
                     if method == "InvokeServer" then
@@ -472,7 +547,8 @@ for _, e in ipairs(evList) do
                 local kind = decide(label, nil)
                 if not kind then return end
                 local args = table.pack(...)
-                if dup("IN:" .. label .. ":" .. tostring(args[1])) then return end
+                local inKey = "IN:" .. label .. ":" .. tostring(args[1])
+                if dup(inKey) or sigDup(inKey, args) then return end
                 local okA = pcall(addLine, kind, "IN", label, nil, args)
                 if not okA and hookErrs < 100 then hookErrs = hookErrs + 1 end
             end)
@@ -780,6 +856,7 @@ btnClear.MouseButton1Click:Connect(function()
     for k in pairs(STAT.byKind) do STAT.byKind[k] = 0 end
     for k in pairs(seenAt) do seenAt[k] = nil end
     for k in pairs(keyCount) do keyCount[k] = nil end
+    for k in pairs(sigCount) do sigCount[k] = nil end
     dirty = true
 end)
 btnStop.MouseButton1Click:Connect(function()
@@ -927,6 +1004,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Focus] 就绪 v2, hook=%s, remote=%d, 文件=%s",
+print(string.format("[Focus] 就绪 v4(自动排除旧数据/重复形状), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
     tostring(hookOK), #evList,
-    tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr)))))
+    tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))), tostring(__stealthState)))
