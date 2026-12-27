@@ -17,6 +17,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/dist/StOriel_AllInOne.lua"))()
 ```
 
+v6 新功能缺协议时，单独加载定向抓包器（只抓没抓过的部分）：
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_Focus.lua"))()
+```
+
 ## 文件结构
 
 ```
@@ -25,8 +31,9 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 │   └── StOriel_Loader.lua      原生 UI 加载器 v2（胶囊面板 + 系统通知条）
 ├── scripts/
 │   ├── StOriel_Stealth.lua     反作弊绕过层 v4
-│   ├── StOriel_Hub.lua         功能面板 v5（WindUI）
-│   └── StOriel_Probe.lua       抓包器 v7（原生 UI + 形状通道）
+│   ├── StOriel_Hub.lua         功能面板 v6（WindUI，扩展版）
+│   ├── StOriel_Probe.lua       抓包器 v7（原生 UI + 形状通道）
+│   └── StOriel_Focus.lua       定向抓包器 v1（只抓 v6 新功能缺的协议）
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
 ├── tools/
@@ -175,7 +182,8 @@ git add . && git commit -m "update scripts" && git push
 |---|---|---|
 | `StOriel_Loader.lua` | v2 | GitHub raw + jsDelivr 回退、外部 CFG 覆盖、成功/失败变色与系统通知 |
 | `StOriel_Stealth.lua` | v4 | 两级告警确认、名字规则收紧+放行名单、链式传送修复、GameRules 全字段降级 |
-| `StOriel_Hub.lua` | v5 | WindUI 五/九页签、破解/商店/传送/战斗/任务/ESP/抓包监控 |
+| `StOriel_Hub.lua` | v6 | v5 基础 + 扩展页签（全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK）、玩家传送、收藏点跨会话、FPS/坐标 HUD、玩家血量 ESP、一键买齐工具、F6–F9 热键、远程加载 Probe/Focus |
+| `StOriel_Focus.lua` | v1 | 定向抓包：只记 ChangeMoney / FOCUS 表 verb / 新 verb / 新 remote，其余已抓过的自动跳过；写 `抓包数据/StOriel_focus.log` |
 | `StOriel_Probe.lua` | v7 | 形状通道 `[SHAPE]` + `[NEW]`、去重、分块落盘多路径回退 |
 | `StOriel_AllInOne.lua` | v1 | 三段 pcall 合并、明确成功/失败提示 |
 

@@ -25,7 +25,7 @@ PARTS = [
 
 HEADER = """--[[
     StOriel AllInOne v1 · 圣奥里 (StOriel) 三件套合并脚本 (单次粘贴 / 单次 loadstring)
-    内置顺序: Stealth v4 (反作弊绕过) → Hub v5 (功能面板) → Probe v7 (抓包器)
+    内置顺序: Stealth v4 (反作弊绕过) → Hub v6 (功能面板) → Probe v7 (抓包器)
     用法: 整段粘贴执行; 或 loadstring(game:HttpGet(".../dist/StOriel_AllInOne.lua"))()
     三段各自 pcall 包裹: 一段报错不拖死其余两段, 重跑先按栈顶到底卸旧三件套, 不叠 hook
     结束提示: "[AllInOne] 脚本加载成功" 或 "[AllInOne] 脚本加载失败 | Stealth=.. Hub=.. Probe=.."

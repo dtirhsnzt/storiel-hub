@@ -1,5 +1,5 @@
 --[[
-    StOriel Hub v5 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI
+    StOriel Hub v6 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -53,6 +53,11 @@ local CFG = {
     aimPitchFlip = false,
     aimYawFlip   = false,
     crackRange   = 15,     -- 破解类目标判定距离
+    vehGear      = 121,    -- 档位锁 gearSpeed 数值
+    fleeMinGap   = 3.0,    -- 通缉自动逃跑传送冷却(秒)
+    afkGapMin    = 6,      -- 防 AFK 位移间隔下限(秒)
+    afkGapMax    = 12,     -- 上限(秒)
+    afkRadius    = 6,      -- 防 AFK 位移半径(studs)
     promptTTL    = 0.50,   -- ProximityPrompt 缓存重建间隔(秒), 原版 0.3 全量扫太费
     savePath     = "StOrielHub_cfg.json",
     logCap       = 300,
@@ -88,6 +93,13 @@ local S = {
     showHud      = true,
     -- 监控
     consoleLog   = false,
+    -- 扩展
+    interactAll  = false,
+    autoWanted   = false,
+    infAmmo      = false,
+    autoFlee     = false,
+    autoPause    = false,
+    afkMove      = false,
 }
 
 -- 数据缓存 (AccessData)
@@ -285,6 +297,33 @@ local function findVictim(range)
         end
     end
     return best, bd
+end
+
+-- 其他活着的玩家 (原则: 排除自己, 忽略尸体)
+local function otherPlayers()
+    local out = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local c = p.Character
+            local root = c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head"))
+            local hum = c and c:FindFirstChildOfClass("Humanoid")
+            if root and (not hum or hum.Health > 0) then
+                out[#out + 1] = { plr = p, root = root, hum = hum }
+            end
+        end
+    end
+    return out
+end
+
+local function nearestPlayer()
+    local root = getRoot()
+    if not root then return nil end
+    local best, bd = nil, math.huge
+    for _, o in ipairs(otherPlayers()) do
+        local d = (o.root.Position - root.Position).Magnitude
+        if d < bd then best, bd = o, d end
+    end
+    return best
 end
 
 local function currentWeaponName()
@@ -504,8 +543,8 @@ local function findPurchaseButton(panel)
 end
 
 -- 自动购买指定工具 (会 yield)
-local function buyTool(toolName)
-    if not S.autoBuy then return false end
+local function buyTool(toolName, force)
+    if not S.autoBuy and not force then return false end
     if findTool(toolName) then return true end
     local now = os.clock()
     if CRACK.noMoneyUntil[toolName] and now < CRACK.noMoneyUntil[toolName] then return false end
@@ -1032,7 +1071,7 @@ local function applyPlayerESP()
                 if not bg then
                     bg = Instance.new("BillboardGui")
                     bg.Name = "StO_PESP"
-                    bg.Size = UDim2.new(0, 120, 0, 22)
+                    bg.Size = UDim2.new(0, 155, 0, 22)
                     bg.StudsOffset = Vector3.new(0, 3, 0)
                     bg.AlwaysOnTop = true
                     bg.Parent = head
@@ -1049,7 +1088,9 @@ local function applyPlayerESP()
                 local lb = bg:FindFirstChild("Info")
                 if lb then
                     local dist = (head.Position - root.Position).Magnitude
-                    lb.Text = string.format("%s [%d]", p.Name, math.floor(dist))
+                    local hum = char:FindFirstChildOfClass("Humanoid")
+                    local hp = hum and math.floor(hum.Health) or 0
+                    lb.Text = string.format("%s [%d] HP%d", p.Name, math.floor(dist), hp)
                 end
             end
         end
@@ -1114,11 +1155,51 @@ end
 
 loadCfg()
 
+-- ================= 收藏点 (跨会话持久化) =================
+
+local favs = {}
+local FAV_PATH = "StOrielHub_fav.json"
+
+local function saveFavs()
+    pcall(function()
+        local http = game:GetService("HttpService")
+        local out = {}
+        for i = 1, 3 do
+            local v = favs[i]
+            if typeof(v) == "Vector3" then
+                out[tostring(i)] = { x = v.X, y = v.Y, z = v.Z }
+            end
+        end
+        writefile(FAV_PATH, http:JSONEncode(out))
+    end)
+end
+
+local function loadFavs()
+    pcall(function()
+        local http = game:GetService("HttpService")
+        if type(isfile) == "function" and not isfile(FAV_PATH) then return end
+        local raw = readfile(FAV_PATH)
+        if type(raw) ~= "string" then return end
+        local data = http:JSONDecode(raw)
+        if type(data) ~= "table" then return end
+        for i = 1, 3 do
+            local t = data[tostring(i)]
+            if type(t) == "table" and type(t.x) == "number"
+                and type(t.y) == "number" and type(t.z) == "number" then
+                favs[i] = Vector3.new(t.x, t.y, t.z)
+            end
+        end
+    end)
+end
+
+loadFavs()
+
 -- ================= 主循环 =================
 
 local running = true
 local lastTP = 0
 local aimTarget = nil
+local fpsFrames, fpsValue, fpsAt = 0, 0, os.clock()
 
 task.spawn(function()
     while running do
@@ -1148,10 +1229,40 @@ task.spawn(function()
                 end
             end
 
+            -- 自动清零通缉 (实验: 通缉>0 才发 wantedPointsReason 负值)
+            if S.autoWanted and gate("autoWanted", 2.5) then
+                local wl = tonumber(LIVE.wanted) or 0
+                if wl > 0 then
+                    local pts = tonumber(LIVE.wantedPts) or 35
+                    PE:FireServer("wantedPointsReason", -math.abs(pts), "StOriel")
+                end
+            end
+
+            -- 无限弹药: 本地 Ammo 值写 999 (实验, 只改本地 ValueBase)
+            if S.infAmmo and gate("infAmmo", 0.5) then
+                for _, d in ipairs(LP:GetDescendants()) do
+                    if d:IsA("ValueBase") and d.Name == "Ammo" then
+                        pcall(function() d.Value = 999 end)
+                    end
+                end
+            end
+
             -- 自动交互(最近提示)
             if S.autoInteract then
                 local e = nearestPrompt(rp, CFG.radius)
                 if e then tryInteract(e.part) end
+            end
+
+            -- 半径内全部提示一起触发 (不止最近一个)
+            if S.interactAll and gate("interactAll", 0.5) then
+                ensurePrompts(CFG.promptTTL)
+                for _, e2 in ipairs(promptCache) do
+                    local p2, pr2 = e2.part, e2.prompt
+                    if p2.Parent and pr2 and pr2.Parent and pr2.Enabled
+                        and (p2.Position - rp).Magnitude <= CFG.radius then
+                        tryInteract(p2)
+                    end
+                end
             end
 
             -- 自动偷现金 (并发 burst 个)
@@ -1243,7 +1354,7 @@ task.spawn(function()
                 local hum = c:FindFirstChildOfClass("Humanoid")
                 if hum and hum.Sit then
                     if S.vehSpeed and gate("vehSpeed", 0.3) then
-                        PE:FireServer("vehicle", "gearSpeed", 121)
+                        PE:FireServer("vehicle", "gearSpeed", tonumber(CFG.vehGear) or 121)
                     end
                     if S.vehFuel and gate("vehFuel", 2.0) then
                         local fv = findFuelValue()
@@ -1252,6 +1363,21 @@ task.spawn(function()
                         end
                     end
                 end
+            end
+
+            -- 通缉≥1 自动传送到收藏槽 1 (先在传送页存槽 1)
+            if S.autoFlee and gate("autoFlee", CFG.fleeMinGap) then
+                local wl = tonumber(LIVE.wanted) or 0
+                if wl > 0 and favs[1] and (favs[1] - rp).Magnitude > 25 then
+                    teleportTo(favs[1])
+                end
+            end
+
+            -- 防 AFK: 6~12s 内在 6 格范围随机挪一步
+            if S.afkMove and gate("afkMove", math.random(CFG.afkGapMin, CFG.afkGapMax)) then
+                local ang = math.random() * math.pi * 2
+                local r = math.random() * CFG.afkRadius
+                teleportTo(rp + Vector3.new(math.cos(ang) * r, 0, math.sin(ang) * r))
             end
 
             -- 标记
@@ -1289,6 +1415,7 @@ end)
 
 -- 相机跟随 (自动瞄准)
 hubConns[#hubConns + 1] = RunService.RenderStepped:Connect(function()
+    fpsFrames = fpsFrames + 1
     if not running or not S.autoAim or not aimTarget then return end
     local cam = WS.CurrentCamera
     local head = aimTarget.head
@@ -1312,7 +1439,7 @@ if not hudOK or not hudGui.Parent then
 end
 
 local hudLabel = Instance.new("TextLabel")
-hudLabel.Size = UDim2.new(0, 470, 0, 24)
+hudLabel.Size = UDim2.new(0, 560, 0, 24)
 hudLabel.Position = UDim2.new(0, 12, 0, 12)
 hudLabel.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
 hudLabel.BackgroundTransparency = 0.35
@@ -1334,11 +1461,25 @@ task.spawn(function()
     local lastText = ""
     while running do
         task.wait(0.2)
-        local text = string.format("Cash %s  Wanted %s  Food %s  Stamina %s  |  破%d 捡%d 买%d",
+        local now = os.clock()
+        if now - fpsAt >= 1 then
+            fpsValue = math.floor(fpsFrames / (now - fpsAt) + 0.5)
+            fpsFrames = 0
+            fpsAt = now
+        end
+        local root = getRoot()
+        local posTxt = "?"
+        if root then
+            local pp = root.Position
+            posTxt = string.format("%.0f,%.0f,%.0f", pp.X, pp.Y, pp.Z)
+        end
+        local text = string.format(
+            "Cash %s  Wanted %s  Food %s  Stamina %s  |  破%d 捡%d 买%d  |  玩%d FPS%d (%s)",
             LIVE.cash, LIVE.wanted,
             LIVE.food and tostring(math.floor(LIVE.food)) or "?",
             LIVE.stamina and tostring(math.floor(LIVE.stamina)) or "?",
-            CRACK.cracked, CRACK.cash, CRACK.bought)
+            CRACK.cracked, CRACK.cash, CRACK.bought,
+            #Players:GetPlayers(), fpsValue, posTxt)
         if text ~= lastText then
             lastText = text
             hudLabel.Text = text
@@ -1419,7 +1560,7 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
-Window:Tag({ Title = "v5", Color = "ElementBackground" })
+Window:Tag({ Title = "v6", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -1536,6 +1677,46 @@ secTP:Button({
     end,
 })
 
+secTP:Button({
+    Title = "传送到最近玩家", Icon = "users",
+    Callback = function()
+        local o = nearestPlayer()
+        if o then
+            local root = getRoot()
+            local d = root and math.floor((o.root.Position - root.Position).Magnitude) or 0
+            teleportTo(o.root.Position)
+            notify("传送", "→ " .. o.plr.Name .. " (" .. d .. " 格)")
+        else
+            notify("传送", "当前没有其他活着的玩家")
+        end
+    end,
+})
+secTP:Button({
+    Title = "传送到随机玩家", Icon = "shuffle",
+    Callback = function()
+        local list = otherPlayers()
+        if #list > 0 then
+            local o = list[math.random(1, #list)]
+            teleportTo(o.root.Position)
+            notify("传送", "→ " .. o.plr.Name)
+        else
+            notify("传送", "当前没有其他活着的玩家")
+        end
+    end,
+})
+secTP:Button({
+    Title = "传送到最近载具", Icon = "car",
+    Callback = function()
+        local seat = nearestSeat()
+        if seat then
+            teleportTo(seat.Position)
+            notify("传送", "已传到最近载具")
+        else
+            notify("载具", "附近没有载具座位")
+        end
+    end,
+})
+
 local secCoord = tabTP:Section({ Title = "自定义坐标", Box = true, BoxBorder = true, Opened = true })
 local cx, cy, cz = -323.21, 2.85, 23.53
 secCoord:Input({ Title = "X", Value = tostring(cx), Callback = function(v) cx = tonumber(v) or cx end })
@@ -1570,8 +1751,7 @@ secPreset:Button({
     end,
 })
 
-local secFav = tabTP:Section({ Title = "收藏点 (本次会话)", Box = true, BoxBorder = true, Opened = true })
-local favs = {}
+local secFav = tabTP:Section({ Title = "收藏点 (跨会话保存, 槽 1 兼作逃生点)", Box = true, BoxBorder = true, Opened = true })
 for i = 1, 3 do
     local slot = i
     secFav:Button({
@@ -1580,7 +1760,8 @@ for i = 1, 3 do
             local root = getRoot()
             if root then
                 favs[slot] = root.Position
-                notify("收藏点", "槽 " .. slot .. " 已记录")
+                saveFavs()
+                notify("收藏点", "槽 " .. slot .. " 已记录并保存")
             else
                 notify("收藏点", "没有角色")
             end
@@ -1631,12 +1812,21 @@ secShoot:Button({
     end,
 })
 
+secShoot:Input({
+    Title = "开火间隔(秒)", Value = tostring(CFG.fireGap),
+    Callback = function(v) CFG.fireGap = math.max(0.05, tonumber(v) or CFG.fireGap) end,
+})
+
 local secCuff = tabFight:Section({ Title = "被捕", Box = true, BoxBorder = true, Opened = true })
 addToggle(secCuff, "autoUncuff", "自动解铐", "每 1s InvokeServer(handcuff, LP, false)")
 
 local secVeh = tabFight:Section({ Title = "载具", Box = true, BoxBorder = true, Opened = true })
 addToggle(secVeh, "vehSpeed", "档位锁 121", "坐着时每 0.3s 发 vehicle gearSpeed 121")
 addToggle(secVeh, "vehFuel", "自动补油 (实验)", "发 propertyListener(Fuel, 100), 待抓包核对路径")
+secVeh:Input({
+    Title = "档位锁数值 gearSpeed", Value = tostring(CFG.vehGear),
+    Callback = function(v) CFG.vehGear = tonumber(v) or CFG.vehGear end,
+})
 secVeh:Button({
     Title = "上最近载具", Icon = "car",
     Callback = function()
@@ -1648,6 +1838,19 @@ secVeh:Button({
             end)
         else
             notify("载具", "附近没载具座位")
+        end
+    end,
+})
+secVeh:Button({
+    Title = "强制下车 (本地)", Icon = "x",
+    Callback = function()
+        local c = getChar()
+        local hum = c and c:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Sit then
+            pcall(function() hum.Sit = false end)
+            notify("载具", "已尝试下车")
+        else
+            notify("载具", "当前没坐着")
         end
     end,
 })
@@ -1748,6 +1951,72 @@ secCrack:Button({
     end,
 })
 
+secCrack:Button({
+    Title = "一键买齐三件工具", Icon = "shopping-cart",
+    Callback = function()
+        task.spawn(function()
+            local names = { "Decryption Circuit", "Hacking Tool", "Lockpick Device" }
+            local got = {}
+            for _, nm in ipairs(names) do
+                if findTool(nm) then
+                    got[#got + 1] = nm .. ":已有"
+                else
+                    local ok = buyTool(nm, true)
+                    got[#got + 1] = nm .. (ok and ":已买" or ":失败")
+                    task.wait(0.3)
+                end
+            end
+            notify("工具", table.concat(got, " | "))
+        end)
+    end,
+})
+
+-- ---------- 扩展 ----------
+local tabExt = Window:Tab({ Title = "扩展", Icon = "sparkles" })
+local secExt = tabExt:Section({ Title = "自动 / 生存 (v6 新增)", Box = true, BoxBorder = true, Opened = true })
+addToggle(secExt, "interactAll", "半径内全部提示都触发", "不止最近一个: 每 0.5s 触发交互半径内所有 ProximityPrompt")
+addToggle(secExt, "autoWanted", "自动清零通缉 (实验)", "通缉>0 时每 2.5s 发 wantedPointsReason 负值")
+addToggle(secExt, "infAmmo", "无限弹药 (本地, 实验)", "每 0.5s 把本地 Ammo 值写 999")
+addToggle(secExt, "autoFlee", "通缉≥1 自动逃到收藏槽 1", "先在传送页「保存当前位置 → 槽 1」才有效, 3s 冷却")
+addToggle(secExt, "autoPause", "通缉≥1 自动停手", "自动关掉 farm / steal / autoHack / crack 类开关, 防继续涨通缉")
+addToggle(secExt, "afkMove", "防 AFK 随机位移", "每 6~12s 在原地 6 格内随机挪一步")
+
+local secExtExp = tabExt:Section({ Title = "实验按钮 (参数按抓包猜, 需 Focus 抓包确认)", Box = true, BoxBorder = true, Opened = true })
+local combatStance = false
+secExtExp:Button({
+    Title = "切换战斗姿态 (combatMode)", Icon = "swords",
+    Callback = function()
+        combatStance = not combatStance
+        PE:FireServer("combatMode", combatStance)
+        notify("战斗姿态", "combatMode -> " .. tostring(combatStance))
+    end,
+})
+secExtExp:Button({
+    Title = "隐藏位置 hideCharacterLocation(true)", Icon = "eye-off",
+    Callback = function()
+        pcall(function() PF:InvokeServer("hideCharacterLocation", getChar() or LP, true) end)
+        notify("隐蔽", "已发送 hideCharacterLocation(true)")
+    end,
+})
+secExtExp:Button({
+    Title = "取消隐藏 hideCharacterLocation(false)", Icon = "eye",
+    Callback = function()
+        pcall(function() PF:InvokeServer("hideCharacterLocation", getChar() or LP, false) end)
+        notify("隐蔽", "已发送 hideCharacterLocation(false)")
+    end,
+})
+secExtExp:Button({
+    Title = "调试: 打印最近 3 个收藏槽", Icon = "list",
+    Callback = function()
+        local out = {}
+        for i = 1, 3 do
+            local v = favs[i]
+            out[#out + 1] = v and string.format("槽%d (%.0f,%.0f,%.0f)", i, v.X, v.Y, v.Z) or ("槽" .. i .. " 空")
+        end
+        notify("收藏点", table.concat(out, " | "))
+    end,
+})
+
 -- ---------- 显示 ----------
 local tabView = Window:Tab({ Title = "显示", Icon = "eye" })
 local secView = tabView:Section({ Title = "ESP", Box = true, BoxBorder = true, Opened = true })
@@ -1811,6 +2080,33 @@ secMon:Button({
     Callback = function()
         for i = #LOG, 1, -1 do LOG[i] = nil end
         notify("日志", "已清空")
+    end,
+})
+local RAW_BASE = "https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/"
+secMon:Button({
+    Title = "远程加载 Probe 抓包器 (全量)", Icon = "download",
+    Callback = function()
+        local ok, err = pcall(function()
+            local g = type(getgenv) == "function" and getgenv() or _G
+            if type(g.StOrielProbe) == "table" and type(g.StOrielProbe.destroy) == "function" then
+                pcall(g.StOrielProbe.destroy)
+            end
+            loadstring(game:HttpGet(RAW_BASE .. "StOriel_Probe.lua"))()
+        end)
+        notify("Probe", ok and "已加载, 屏幕出现 ● PROBE 胶囊" or ("失败: " .. tostring(err)))
+    end,
+})
+secMon:Button({
+    Title = "远程加载 Focus 定向抓包器 (新功能)", Icon = "crosshair",
+    Callback = function()
+        local ok, err = pcall(function()
+            local g = type(getgenv) == "function" and getgenv() or _G
+            if type(g.StOrielFocus) == "table" and type(g.StOrielFocus.destroy) == "function" then
+                pcall(g.StOrielFocus.destroy)
+            end
+            loadstring(game:HttpGet(RAW_BASE .. "StOriel_Focus.lua"))()
+        end)
+        notify("Focus", ok and "已加载, 屏幕出现 ◎ FOCUS 胶囊" or ("失败: " .. tostring(err)))
     end,
 })
 
@@ -1915,7 +2211,7 @@ secPre:Button({
 
 local secKey = tabCfg:Section({ Title = "热键", Box = true, BoxBorder = true, Opened = true })
 tabCfg:Paragraph({
-    Title = "F2 流水线 · F3 偷现金 · F4 自动瞄准 · F5 体力锁",
+    Title = "F2 流水线 · F3 偷现金 · F4 自动瞄准 · F5 体力锁 · F6 自动开火 · F7 自动交互 · F8 ESP · F9 解铐",
     Desc = "RightShift 开关窗口; 热键由 UserInputService 监听, 在输入框打字时自动忽略",
 })
 hubConns[#hubConns + 1] = UIS.InputBegan:Connect(function(input, gp)
@@ -1933,16 +2229,51 @@ hubConns[#hubConns + 1] = UIS.InputBegan:Connect(function(input, gp)
     elseif k == Enum.KeyCode.F5 then
         setState("stamina", not S.stamina)
         syncToggle("stamina")
+    elseif k == Enum.KeyCode.F6 then
+        setState("autoFire", not S.autoFire)
+        syncToggle("autoFire")
+    elseif k == Enum.KeyCode.F7 then
+        setState("autoInteract", not S.autoInteract)
+        syncToggle("autoInteract")
+    elseif k == Enum.KeyCode.F8 then
+        setState("esp", not S.esp)
+        syncToggle("esp")
+    elseif k == Enum.KeyCode.F9 then
+        setState("autoUncuff", not S.autoUncuff)
+        syncToggle("autoUncuff")
     end
 end)
 
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "StOriel Hub v5",
-    Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
+    Title = "StOriel Hub v6",
+    Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
+
+-- ================= 扩展循环: 通缉自动停手 =================
+
+task.spawn(function()
+    while running do
+        task.wait(1.0)
+        if S.autoPause then
+            local wl = tonumber(LIVE.wanted) or 0
+            if wl > 0 then
+                local changed = false
+                for _, k in ipairs({ "farm", "steal", "autoHack", "crackAll",
+                                     "autoATM", "autoCash", "interactAll" }) do
+                    if S[k] then
+                        S[k] = false
+                        syncToggle(k)
+                        changed = true
+                    end
+                end
+                if changed then saveCfg() end
+            end
+        end
+    end
+end)
 
 -- ================= 对外接口 =================
 
@@ -1995,4 +2326,4 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v5, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v6, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
