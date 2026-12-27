@@ -33,7 +33,7 @@ for _, tag in ipairs({ "StOrielSecureLoader", "xloySecureLoader", "StOrielLoader
 end
 
 local CFG = {
-    api      = "https://xloy-license.YOURNAME.workers.dev", -- ← 部署 Worker 后改成你的地址(末尾不要 /)
+    api      = "https://xloy-license.3693332036.workers.dev", -- ← 部署 Worker 后改成你的地址(末尾不要 /)
     key      = "",      -- 可留空(界面输入); 也可预填, 建议配合 getgenv().StOrielKeyCfg
     auto     = false,   -- true 且有 key 时, 加载完自动验证并启动 Stealth+Hub
     order    = { "stealth", "hub", "probe" },
