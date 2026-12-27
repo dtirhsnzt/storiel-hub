@@ -1,12 +1,12 @@
 --[[
-    xloy SecureLoader v1 · 圣奥里 (StOriel) 授权加载器 (卡密 + 设备绑定 + 服务端下发保护脚本)
+    xloy付费版 SecureLoader v1 · 圣奥里 (StOriel) 授权加载器 (卡密 + 设备绑定 + 服务端下发保护脚本)
     配套: worker/worker.js (Cloudflare Worker) + tools/build_secure.py (混淆打包)
 
     流程: 输入卡密 → POST/GET /login 校验(绑定首次设备) → 拿短期 token →
           逐个 /script 拉取服务端下发的保护脚本 → loadstring 执行 (Stealth → Hub)
     源码保护: 服务端只下发 secure_dist/ 里的混淆产物; 源码留在 worker/bundle.js 的私有仓库/部署里
     抓包: Probe/Focus 不写进主脚本, 单独执行抓包脚本; 本加载器只下发 Stealth + Hub
-    界面: WindUI 窗口 xloy + 屏幕常驻可拖动胶囊(点击展开/收起) + 「关闭脚本(卸载并退出)」按钮
+    界面: 全 WindUI —— 窗口 xloy + WindUI OpenButton 悬浮胶囊(窗口收起后显示, 点它展开) + 「关闭脚本(卸载并退出)」按钮
     卡密: CFG.api 填部署好的 Worker 地址; 也可用 getgenv().StOrielKeyCfg 覆盖
     提示: 成功 "[OK] 脚本加载成功", 失败 "[FAIL] 脚本加载失败" + 原因(WindUI Notify + 系统通知条)
     接口: getgenv().xloySecureLoader / StOrielSecureLoader
@@ -284,16 +284,16 @@ do
             return loadstring(game:HttpGet(url))()
         end)
         if ok and type(res) == "table" then WindUI = res break end
-        warn("[xloy Secure] WindUI 源失败: " .. url .. " -> " .. tostring(res))
+        warn("[xloy付费版] WindUI 源失败: " .. url .. " -> " .. tostring(res))
     end
 end
 if not WindUI then
-    warn("[xloy Secure] WindUI 加载失败, 检查执行器的 loadstring / HttpGet")
+    warn("[xloy付费版] WindUI 加载失败, 检查执行器的 loadstring / HttpGet")
     return
 end
 
 local Window = WindUI:CreateWindow({
-    Title = "xloy",
+    Title = "xloy付费版",
     Author = "xloy",
     Icon = "solar:shield-bold",
     Folder = "xloySecure",
@@ -302,7 +302,7 @@ local Window = WindUI:CreateWindow({
     ToggleKey = Enum.KeyCode.RightShift,
     Topbar = { Height = 40, ButtonsType = "Mac" },
     OpenButton = {
-        Title = "xloy",
+        Title = "xloy付费版",
         Enabled = true,
         Draggable = true,
         OnlyMobile = false,
@@ -315,102 +315,6 @@ local Window = WindUI:CreateWindow({
 if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
-
--- ================= 原生缩放胶囊 (不依赖 WindUI OpenButton, PC/手机都显示) =================
-local capConns = {}
-local capGui = Instance.new("ScreenGui")
-capGui.Name = "xloy_Capsule"
-capGui.ResetOnSpawn = false
-capGui.DisplayOrder = 999
-local capOK = pcall(function()
-    capGui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
-end)
-if not capOK or not capGui.Parent then
-    capGui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-end
-local capBtn = Instance.new("TextButton")
-capBtn.Name = "Capsule"
-capBtn.Size = UDim2.fromOffset(122, 36)
-capBtn.Position = UDim2.fromOffset(18, 110)
-capBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
-capBtn.BackgroundTransparency = 0.12
-capBtn.BorderSizePixel = 0
-capBtn.AutoButtonColor = false
-capBtn.Text = "▣ xloy"
-capBtn.TextColor3 = Color3.fromRGB(90, 200, 255)
-capBtn.TextSize = 14
-capBtn.Font = Enum.Font.GothamBold
-capBtn.ClipsDescendants = true
-capBtn.Parent = capGui
-local capCorner = Instance.new("UICorner")
-capCorner.CornerRadius = UDim.new(0, 18)
-capCorner.Parent = capBtn
-local capStroke = Instance.new("UIStroke")
-capStroke.Color = Color3.fromRGB(90, 200, 255)
-capStroke.Thickness = 1
-capStroke.Transparency = 0.35
-capStroke.Parent = capBtn
-
-local winOpen = true
-local function syncCapText()
-    capBtn.Text = winOpen and "▣ xloy" or "● xloy"
-    capBtn.TextColor3 = winOpen and Color3.fromRGB(90, 200, 255) or Color3.fromRGB(170, 220, 255)
-end
-local function toggleWin()
-    local closed = nil
-    pcall(function() closed = Window.Closed end)
-    if type(closed) ~= "boolean" then closed = not winOpen end
-    if closed then
-        pcall(function() Window:Open() end)
-        winOpen = true
-    else
-        pcall(function() Window:Close() end)
-        winOpen = false
-    end
-    syncCapText()
-end
-
-local capDrag, capStart, capOrigin, capMoved = nil, nil, nil, false
-capConns[#capConns + 1] = capBtn.InputBegan:Connect(function(inp)
-    if inp.UserInputType == Enum.UserInputType.MouseButton1
-        or inp.UserInputType == Enum.UserInputType.Touch then
-        capDrag = inp
-        capStart = inp.Position
-        capOrigin = capBtn.Position
-        capMoved = false
-    end
-end)
-capConns[#capConns + 1] = UIS.InputChanged:Connect(function(inp)
-    if not capDrag then return end
-    if inp.UserInputType ~= Enum.UserInputType.MouseMovement
-        and inp.UserInputType ~= Enum.UserInputType.Touch then
-        return
-    end
-    local d = inp.Position - capStart
-    if math.abs(d.X) + math.abs(d.Y) > 4 then capMoved = true end
-    if not capMoved then return end
-    capBtn.Position = UDim2.new(0, capOrigin.X.Offset + d.X, 0, capOrigin.Y.Offset + d.Y)
-end)
-capConns[#capConns + 1] = UIS.InputEnded:Connect(function(inp)
-    if not capDrag then return end
-    if inp.UserInputType ~= Enum.UserInputType.MouseButton1
-        and inp.UserInputType ~= Enum.UserInputType.Touch then
-        return
-    end
-    capDrag = nil
-    if not capMoved then toggleWin() end
-end)
-task.spawn(function()
-    while capGui and capGui.Parent do
-        task.wait(0.35)
-        local ok, closed = pcall(function() return Window.Closed end)
-        if ok and type(closed) == "boolean" and winOpen == closed then
-            winOpen = not closed
-            syncCapText()
-        end
-    end
-end)
-syncCapText()
 
 local busy, destroyed = false, false
 local lastResult, lastOK = "就绪", nil
@@ -425,10 +329,7 @@ API = {
     unloadAll = unloadAll,
     destroy = function()
         destroyed = true
-        for _, c in ipairs(capConns) do pcall(function() c:Disconnect() end) end
-        capConns = {}
         pcall(function() Window:Destroy() end)
-        pcall(function() capGui:Destroy() end)
         if _G.StOrielSecureLoader == API then _G.StOrielSecureLoader = nil end
         if _G.xloySecureLoader == API then _G.xloySecureLoader = nil end
         if type(getgenv) == "function" then
@@ -450,7 +351,7 @@ if type(getgenv) == "function" then
     end)
 end
 
-Window:Tag({ Title = "Secure v1", Color = "ElementBackground" })
+Window:Tag({ Title = "付费版", Color = "ElementBackground" })
 
 local function notify(title, content)
     pcall(function()
@@ -480,7 +381,7 @@ local function act(name, work)
     busy = true
     lastResult = name .. " 执行中..."
     lastOK = nil
-    print("[xloy Secure] " .. lastResult)
+    print("[xloy付费版] " .. lastResult)
     task.spawn(function()
         local ok, msg = pcall(work)
         if not ok then msg = "报错: " .. tostring(msg) end
@@ -495,13 +396,13 @@ local function act(name, work)
             lastOK = nil
         end
         busy = false
-        print("[xloy Secure] " .. lastResult .. " | " .. stateText())
+        print("[xloy付费版] " .. lastResult .. " | " .. stateText())
         if lastOK == true then
             notify("脚本加载成功", name .. " 已完成 · " .. authSummary())
             toast("xloy 脚本加载成功", name .. " 已完成")
         elseif lastOK == false then
             notify("脚本加载失败", msg)
-            toast("xloy 脚本加载失败", "看控制台 [xloy Secure] 行")
+            toast("xloy 脚本加载失败", "看控制台 [xloy付费版] 行")
         else
             notify(name, msg)
         end
@@ -550,7 +451,7 @@ secAct:Button({
             local ok, n = pcall(unloadAll)
             if not ok then n = 0 end
             AUTH.token, AUTH.exp, AUTH.plan = nil, 0, ""
-            print("[xloy Secure] 已关闭脚本, 卸载 " .. tostring(n) .. " 个, 退出加载器")
+            print("[xloy付费版] 已关闭脚本, 卸载 " .. tostring(n) .. " 个, 退出加载器")
             pcall(function() notify("脚本已关闭", "已卸载 " .. tostring(n) .. " 个脚本并退出 xloy") end)
             pcall(function() toast("xloy 已关闭", "已卸载 " .. tostring(n) .. " 个脚本") end)
             task.wait(0.45)
@@ -560,13 +461,11 @@ secAct:Button({
     end,
 })
 secAct:Button({
-    Title = "最小化到胶囊",
-    Desc = "收起窗口, 点屏幕上的 xloy 胶囊可再展开",
+    Title = "收起为胶囊",
+    Desc = "WindUI 最小化: 收起窗口后屏幕出现 xloy 悬浮胶囊, 点胶囊再展开",
     Icon = "minus",
     Callback = function()
         pcall(function() Window:Close() end)
-        winOpen = false
-        syncCapText()
     end,
 })
 secAct:Button({
@@ -576,13 +475,13 @@ secAct:Button({
     Callback = function()
         AUTH.token, AUTH.exp, AUTH.plan = nil, 0, ""
         notify("授权", "已退出登录")
-        print("[xloy Secure] 已退出登录 | " .. stateText())
+        print("[xloy付费版] 已退出登录 | " .. stateText())
     end,
 })
 
 tabMain:Paragraph({
     Title = "保护说明",
-    Desc = "卡密校验和设备绑定在 Worker 服务端完成, 下发的是 secure_dist/ 里的混淆脚本(Stealth + Hub); Probe/Focus 抓包器已拆出, 单独执行抓包脚本。屏幕胶囊可拖动, 单击展开/收起窗口。",
+    Desc = "卡密校验和设备绑定在 Worker 服务端完成, 下发的是 secure_dist/ 里的混淆脚本(Stealth + Hub); Probe/Focus 抓包器已拆出, 单独执行抓包脚本。界面全部使用 WindUI: 点「收起为胶囊」或标题栏最小化后, 屏幕出现 xloy 胶囊, 单击恢复窗口。",
     Icon = "solar:shield-bold",
 })
 
@@ -593,4 +492,4 @@ if CFG.auto and #keyInput >= 8 then
     end)
 end
 
-print(string.format("[xloy Secure] 就绪 v1, api=%s, hwid=%s", tostring(CFG.api), tostring(HWID)))
+print(string.format("[xloy付费版] 就绪 v1, api=%s, hwid=%s", tostring(CFG.api), tostring(HWID)))

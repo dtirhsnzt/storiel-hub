@@ -670,7 +670,7 @@ end)
 task.wait(0.25)
 local __ok2, __err2 = pcall(function()
 --[[
-    StOriel Hub v9 · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v9 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -2486,7 +2486,7 @@ local function notify(title, content)
 end
 
 Window = WindUI:CreateWindow({
-    Title = "xloy",
+    Title = "xloy付费版",
     Author = "StOriel",
     Icon = "solar:shield-bold",
     Folder = "StOrielHub",
@@ -2496,7 +2496,7 @@ Window = WindUI:CreateWindow({
     Topbar = { Height = 44, ButtonsType = "Mac" },
     -- 手机端: 悬浮按钮开窗 (手机没有 RightShift)
     OpenButton = {
-        Title = "StOriel",
+        Title = "xloy付费版",
         Enabled = true,
         Draggable = true,
         OnlyMobile = false,
@@ -3214,7 +3214,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy v9",
+    Title = "xloy付费版 v9",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
