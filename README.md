@@ -31,7 +31,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
 ├── tools/
 │   └── build_allinone.py       重新生成 dist（Python 3，无第三方依赖）
-├── .github/workflows/build.yml push scripts/ 自动重建 dist
+├── tools/github-workflow-build.yml   GitHub Actions 模板（复制到 .github/workflows/build.yml 启用）
 ├── bootstrap.lua               一行启动模板
 └── LICENSE                     MIT
 ```
@@ -167,7 +167,7 @@ python3 tools/build_allinone.py
 git add . && git commit -m "update scripts" && git push
 ```
 
-仓库带了 GitHub Actions（`.github/workflows/build.yml`）：push 改了 `scripts/**` 或 `tools/build_allinone.py` 时会自动重建 `dist/StOriel_AllInOne.lua` 并提交回来，不用本地跑脚本。
+仓库带了 GitHub Actions 模板 `tools/github-workflow-build.yml`：想自动重建就在网页 Add file 里把同样内容建到 `.github/workflows/build.yml`（或在令牌勾上 Workflows 权限后直接推送）——之后 push 改了 `scripts/**` 或 `tools/build_allinone.py` 会自动重建 `dist/StOriel_AllInOne.lua` 并提交回来，不用本地跑脚本。
 
 ## 版本
 
