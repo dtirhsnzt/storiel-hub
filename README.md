@@ -23,6 +23,14 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_Focus.lua"))()
 ```
 
+只抓 8 组还没确认的协议（通缉清零/戴铐/ATM 小游戏/隐藏位置/弹药/ChangeMoney/takeDamage/任务）时用专项抓包器：
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_Target.lua"))()
+```
+
+输出 `抓包数据/StOriel_target.log`，同时抓出站、入站和 InvokeServer 返回值。
+
 ## 文件结构
 
 ```
@@ -38,9 +46,10 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ├── secure_dist/                build_secure.py 生成的混淆产物 + manifest.json
 ├── scripts/
 │   ├── StOriel_Stealth.lua     反作弊绕过层 v5
-│   ├── StOriel_Hub.lua         功能面板 v7（WindUI，扩展版）
-│   ├── StOriel_Probe.lua       抓包器 v8（原生 UI + 形状通道）
-│   └── StOriel_Focus.lua       定向抓包器 v2（只抓 v7 新功能缺的协议）
+│   ├── StOriel_Hub.lua         功能面板 v14（WindUI，xloy付费版）
+│   ├── StOriel_Probe.lua       抓包器 v11（原生 UI + 形状通道）
+│   ├── StOriel_Focus.lua       定向抓包器 v5（只抓还没确认的协议）
+│   └── StOriel_Target.lua      8 项专项抓包器 v1（出站+入站+返回, 抓 8 组未确认协议）
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
 ├── tools/
@@ -202,10 +211,11 @@ git add . && git commit -m "update scripts" && git push
 |---|---|---|
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
 | `StOriel_Stealth.lua` | v6 | v5 + 修复 setStaminaOrFood/ragdoll/starving/tired 限频（0.05s），体力锁 100 不再被限频吞掉往下掉 |
-| `StOriel_Hub.lua` | v11 | 新增「自动躲警察 autoEvade」：通缉>0 且其他玩家进入危险半径自动传到最远收藏槽/反向跳走（HUD 显示躲N）；其余同 v10 |
+| `StOriel_Hub.lua` | v14 | 「上车」改「召唤车辆到身边/召唤并上车」(最近载具 PivotTo 到角色旁) + 辅助页（自动治疗 MedicKit / 自动翻车 Unflip / 被铐被关自动挣脱 / 自动打爆追兵轮胎 damage.targetTire）+ 自动补油升级 refuel+stopRefuel + 伤害倍率输入 + focusCamera 按钮；其余同 v13 |
 | `StOriel_Focus.lua` | v5 | FOCUS 只留未确认项（wantedPointsReason / takeDamage / hideCharacterLocation / handcuff / hackingMinigame）+ ChangeMoney + 新 verb/remote；新增已抓 verb 进排除表；其余同 v4 |
 | `StOriel_Probe.lua` | v11 | 与 v10 相同 + 把 21:39~21:54 新抓到的 platform/focusCamera/stopRefuel/getTrackedPrompts/firstTimeSpawn/stopRespawnCharacter/sit/refuel 加入排除表 |
-| `StOriel_AllInOne.lua` | v3 | Stealth v6 + Hub v8 两段合并（不含抓包器） |
+| `StOriel_Target.lua` | v1 | 8 项专项抓包器：只盯 wantedPointsReason / handcuff / hackingMinigame / hideCharacterLocation / 弹药相关 / ChangeMoney / takeDamage / questCompleted+questFastTravel，出站+入站+RET，自动加载 Stealth，写 `抓包数据/StOriel_target.log` |
+| `StOriel_AllInOne.lua` | v3 | Stealth v6 + Hub 主脚本两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
 
 ## 许可
 

@@ -1,21 +1,21 @@
 {
-  "builtAt": "2026-12-28T10:11:14Z",
+  "builtAt": "2026-12-28T10:16:50Z",
   "obfuscator": "builtin-xor-base64",
   "files": {
     "stealth": {
       "file": "StOriel_Stealth.lua",
       "version": "StOriel Stealth v6 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层",
       "srcBytes": 25193,
-      "protectedBytes": 35308,
-      "sha256": "6e45db9e7f914bc534ac89324b9f8f2d2c1b9418e4e07dde35303b6d1cf26e1c",
+      "protectedBytes": 35316,
+      "sha256": "12693d1e5d7c18483fe45f2b7597db95b5743ee18a0213d17e7e32e658c8180b",
       "mode": "builtin-xor-base64"
     },
     "hub": {
       "file": "StOriel_Hub.lua",
-      "version": "StOriel Hub v11 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)",
-      "srcBytes": 99125,
-      "protectedBytes": 133859,
-      "sha256": "ac504c855c587fad0ad4f7f1f8c9b844a8a87fe74655866cb1942dcb72e7afd4",
+      "version": "StOriel Hub v14 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)",
+      "srcBytes": 111484,
+      "protectedBytes": 150379,
+      "sha256": "fef76e857dde07e47c069f43f34b190cd423b0fc03e4dacb395d804b7d93f31b",
       "mode": "builtin-xor-base64"
     }
   }

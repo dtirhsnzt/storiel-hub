@@ -1,5 +1,5 @@
 --[[
-    StOriel Hub v11 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v14 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -17,6 +17,14 @@
              vehicle gearSpeed 实测为数值(如 30.25); Focus 把已确认的 verb 移出重点列表, 下次只抓剩余缺的
     v11 新增: 扩展页「自动躲警察 (autoEvade)」—— 通缉>0 且其他玩家进入危险半径时,
              自动传送到收藏槽里离对方最远的点(没存收藏点则朝反方向随机跳 220 格), 冷却 2s, 不会被重复触发
+    v12 新增: 载具「无限油」—— 每 0.25s 把当前载具 Config.Fuel 写满并 propertyListener(Fuel, 数值) 同步服务端
+             (按 21:39 实测: propertyListener(NumberValue Fuel, 当前油量)); 另加满油数值滑块, 自动补油改用当前载具的 Fuel
+    v13 调整: 去掉「自动吃/吃任意食物」, 改成「食物锁 100」与「体力锁 100」分开两个开关,
+             分别发 setStaminaOrFood("stamina",100) / ("food",100), 由 Stealth 0.05s 限频放行 10Hz 回写
+    v14 新增: 召唤车辆(把最近载具 PivotTo 到身边并可自动上车, 替换原「上车」按钮); 辅助页:
+             自动治疗(MedicKit)/自动翻车(Unflip)/被铐被关自动挣脱(Handcuffs/ArrestedJail/HelpEscape)/
+             自动打爆追兵轮胎(damage.targetTire); 自动补油升级为 refuel+stopRefuel 协议; 伤害倍率滑块;
+             focusCamera 按钮
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -59,8 +67,6 @@ local CFG = {
     espRange     = 300,    -- 实体 ESP 距离上限
     burst        = 3,      -- 每 tick 最多偷几个现金点
     hitGap       = 0.20,   -- 同一目标交互冷却
-    eatBelow     = 30,     -- 食物低于此值自动吃
-    foodId       = 2,      -- 2=汉堡 3=甜甜圈
     fireRange    = 120,
     fireGap      = 0.20,
     aimGap       = 0.10,
@@ -79,6 +85,11 @@ local CFG = {
     evadeRadius  = 100,    -- 自动躲警察: 其他玩家靠近多少格内触发
     evadeJump    = 220,    -- 自动躲警察: 没有收藏点时的反向跳跃距离
     evadeGap     = 2.0,    -- 自动躲警察: 传送冷却(秒)
+    fuelValue    = 100,    -- 无限油/自动补油写入的油量值(实测 propertyListener(Fuel, 数值))
+    damageFactor = 1.5,    -- 实测 damage.damageFactor 默认 1.5 (爆头)
+    healBelow    = 60,     -- 自动治疗: 血量低于此值去找 MedicKit
+    tireRange    = 150,    -- 自动打轮胎: 追兵载具距离上限
+    tireGap      = 1.2,    -- 自动打轮胎冷却(秒)
     savePath     = "StOrielHub_cfg.json",
     logCap       = 300,
 }
@@ -87,9 +98,9 @@ local CFG = {
 local S = {
     -- 生存
     stamina      = false,
+    foodLock     = false,
     antiRagdoll  = false,
     blockDamage  = false,
-    autoEat      = false,
     -- 刷钱
     autoInteract = false,
     steal        = false,
@@ -129,6 +140,13 @@ local S = {
     fullbright   = false,
     -- 自动躲警察 (v11)
     autoEvade    = false,
+    -- 无限油 (v12)
+    infFuel      = false,
+    -- 辅助 (v14)
+    autoHeal     = false,
+    autoUnflip   = false,
+    autoEscape   = false,
+    autoTire     = false,
 }
 
 -- 数据缓存 (AccessData)
@@ -306,6 +324,23 @@ local function findFuelValue()
     return nil
 end
 
+-- 优先返回当前角色所在载具的 Config.Fuel (实测路径 Workspace.Gameplay.Vehicles.<车名>.Config.Fuel)
+local function findMyFuel()
+    local c = getChar()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    local seat = hum and (hum.SeatPart or hum.Seat)
+    if seat then
+        local node = seat.Parent
+        while node and node ~= WS do
+            local cfg = node:FindFirstChild("Config")
+            local fuel = cfg and cfg:FindFirstChild("Fuel")
+            if fuel and fuel:IsA("ValueBase") then return fuel end
+            node = node.Parent
+        end
+    end
+    return findFuelValue()
+end
+
 -- 最近的人形目标 (Workspace.Characters 里的其他角色)
 local function findVictim(range)
     local root = getRoot()
@@ -365,6 +400,149 @@ local function currentWeaponName()
         if d:IsA("Tool") then return d.Name end
     end
     return nil
+end
+
+-- ================= 召唤载具 / 辅助 (v14) =================
+
+local function findNearestVehicleModel()
+    local veh = wpath("Gameplay", "Vehicles")
+    local root = getRoot()
+    if not veh or not root then return nil end
+    local rp = root.Position
+    local best, bd = nil, math.huge
+    for _, m in ipairs(veh:GetChildren()) do
+        if m:IsA("Model") then
+            local hasSeat = false
+            for _, d in ipairs(m:GetDescendants()) do
+                if d:IsA("VehicleSeat") or d:IsA("Seat") then hasSeat = true break end
+            end
+            if hasSeat then
+                local ok, piv = pcall(function() return m:GetPivot() end)
+                local pos = ok and piv and piv.Position or nil
+                if pos then
+                    local dist = (pos - rp).Magnitude
+                    if dist < bd then best, bd = m, dist end
+                end
+            end
+        end
+    end
+    return best, bd
+end
+
+local function firstSeatOf(model)
+    if not model then return nil end
+    local drive = model:FindFirstChild("DriveSeat", true)
+    if drive and drive:IsA("VehicleSeat") then return drive end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("VehicleSeat") then return d end
+    end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("Seat") then return d end
+    end
+    return nil
+end
+
+-- 把最近的可驾驶载具直接挪到角色旁边; autoEnter=true 时随后发 enterVehicle 自动上车
+local function summonVehicle(autoEnter)
+    local c, root = getChar(), getRoot()
+    if not c or not root then return false, "没有角色" end
+    local model = findNearestVehicleModel()
+    if not model then return false, "场景里没有可召唤的载具" end
+    local cam = WS.CurrentCamera
+    local look = cam and cam.CFrame.LookVector or root.CFrame.LookVector
+    look = Vector3.new(look.X, 0, look.Z)
+    if look.Magnitude < 0.05 then look = Vector3.new(0, 0, -1) end
+    look = look.Unit
+    local right = CFrame.lookAt(Vector3.zero, look).RightVector
+    local dest = root.Position + look * 5 + right * 6 + Vector3.new(0, 3, 0)
+    local okMove = pcall(function()
+        if model.PivotTo then
+            model:PivotTo(CFrame.lookAt(dest, dest + look))
+        else
+            model:SetPrimaryPartCFrame(CFrame.lookAt(dest, dest + look))
+        end
+    end)
+    if not okMove then return false, "载具移动失败(可能没有权限)" end
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") and not p.Anchored then
+                pcall(function() p:SetNetworkOwner(LP) end)
+            end
+        end
+    end)
+    if autoEnter then
+        local seat = firstSeatOf(model)
+        if seat then
+            task.spawn(function()
+                task.wait(0.2)
+                pcall(function() PF:InvokeServer("enterVehicle", c, nil, seat) end)
+            end)
+        end
+    end
+    return true, model.Name
+end
+
+-- 按 getTrackedPrompts 里的提示名(MedicKit/Unflip/Handcuffs/ArrestedJail/ArrestedHelpEscape/Refuel)找最近提示
+local function findPromptByKeys(keys, maxDist)
+    ensurePrompts(CFG.promptTTL)
+    local root = getRoot()
+    if not root then return nil end
+    local rp = root.Position
+    for _, e in ipairs(promptCache) do
+        local p, pr = e.part, e.prompt
+        if p.Parent and pr and pr.Parent and pr.Enabled then
+            local d = (p.Position - rp).Magnitude
+            if d <= maxDist then
+                local nm = (tostring(pr.Name) .. " " .. tostring(pr.ObjectText) .. " " .. tostring(pr.ActionText) .. " " .. tostring(p.Name) .. " " .. tostring(p.Parent and p.Parent.Name or "")):lower()
+                for _, k in ipairs(keys) do
+                    if nm:find(k, 1, true) then return e, d end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function findGasPrompt()
+    local direct = wpath("World", "Important", "Gas Station Pumps", "ScriptedPersistent", "_Interaction", "Refuel")
+    if direct and direct:IsA("ProximityPrompt") then return direct end
+    local hit = findPromptByKeys({ "refuel", "gas", "加油" }, 2000)
+    if hit then return hit.prompt end
+    return nil
+end
+
+-- 对通缉期间最近的“其他玩家所在载具”四个轮子发实测 damage.targetTire 包
+local function attackTiresOfNearestPolice()
+    local root = getRoot()
+    if not root then return 0 end
+    local rp = root.Position
+    local targetModel, bd = nil, tonumber(CFG.tireRange) or 150
+    for _, o in ipairs(otherPlayers()) do
+        local ch = o.plr.Character
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        local seat = hum and (hum.SeatPart or hum.Seat)
+        if seat then
+            local model = seat
+            while model and not model:IsA("Model") do model = model.Parent end
+            if model and model ~= LP.Character then
+                local d = (o.root.Position - rp).Magnitude
+                if d < bd then targetModel, bd = model, d end
+            end
+        end
+    end
+    if not targetModel then return 0 end
+    local n = 0
+    for _, d in ipairs(targetModel:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name == "WheelCollision" then
+            local pos = d.Position
+            local dir = pos - rp
+            if dir.Magnitude > 0.01 then dir = dir.Unit else dir = Vector3.new(0, 0, -1) end
+            PE:FireServer("damage", { targetTire = d, shotCode = { rp, dir }, pos = pos })
+            n = n + 1
+            if n >= 4 then break end
+        end
+    end
+    return n
 end
 
 -- ================= 破解 / 工具 / 商店 =================
@@ -1467,9 +1645,11 @@ task.spawn(function()
             updateNoclip(c)
             updateLight()
 
-            -- 体力 / 饥饿锁
+            -- 体力锁 / 食物锁 (分开控制, 各自每 0.1s 回写 100)
             if S.stamina then
                 PE:FireServer("setStaminaOrFood", "stamina", 100)
+            end
+            if S.foodLock then
                 PE:FireServer("setStaminaOrFood", "food", 100)
             end
 
@@ -1478,13 +1658,6 @@ task.spawn(function()
                 PE:FireServer("ragdoll", c, false, nil)
                 PE:FireServer("starving", c, false)
                 PE:FireServer("tired", c, false)
-            end
-
-            -- 自动吃
-            if S.autoEat and LIVE.food and LIVE.food < CFG.eatBelow then
-                if gate("eat", 2.0) then
-                    PE:FireServer("modifyInventory", { change = 1, removeById = CFG.foodId })
-                end
             end
 
             -- 自动清零通缉 (实验: 通缉>0 才发 wantedPointsReason 负值)
@@ -1604,7 +1777,7 @@ task.spawn(function()
                     PE:FireServer("damage", {
                         bodyParts = { { "Head", 1 } },
                         shotCode = { rp, rd },
-                        damageFactor = 1.5,
+                        damageFactor = tonumber(CFG.damageFactor) or 1.5,
                         target = aimTarget.plr,
                         pos = pos,
                     })
@@ -1618,17 +1791,36 @@ task.spawn(function()
                 end)
             end
 
-            -- 载具: 档位锁 + 补油 (补油为实验项)
-            if S.vehSpeed or S.vehFuel then
+            -- 载具: 档位锁 + 补油 + 无限油
+            if S.vehSpeed or S.vehFuel or S.infFuel then
                 local hum = c:FindFirstChildOfClass("Humanoid")
                 if hum and hum.Sit then
                     if S.vehSpeed and gate("vehSpeed", 0.3) then
                         PE:FireServer("vehicle", "gearSpeed", tonumber(CFG.vehGear) or 121)
                     end
-                    if S.vehFuel and gate("vehFuel", 2.0) then
-                        local fv = findFuelValue()
+                    if S.infFuel and gate("infFuel", 0.25) then
+                        local fv = findMyFuel()
                         if fv then
-                            PE:FireServer("propertyListener", fv, 100)
+                            local val = tonumber(CFG.fuelValue) or 100
+                            if val < 1 then val = 100 end
+                            pcall(function() fv.Value = val end)
+                            PE:FireServer("propertyListener", fv, val)
+                        end
+                    end
+                    if S.vehFuel and gate("vehFuel", 2.0) then
+                        local fv = findMyFuel()
+                        if fv then
+                            local model = fv.Parent and fv.Parent.Parent
+                            local prompt = findGasPrompt()
+                            if model and prompt and not S.infFuel then
+                                task.spawn(function()
+                                    pcall(function() PF:InvokeServer("refuel", model, prompt, nil) end)
+                                    task.wait(0.8)
+                                    pcall(function() PE:FireServer("stopRefuel") end)
+                                end)
+                            end
+                            if not S.infFuel then pcall(function() fv.Value = tonumber(CFG.fuelValue) or 100 end) end
+                            PE:FireServer("propertyListener", fv, tonumber(CFG.fuelValue) or 100)
                         end
                     end
                 end
@@ -1677,6 +1869,27 @@ task.spawn(function()
                         EVADE.count = EVADE.count + 1
                     end
                 end
+            end
+
+            -- 自动治疗 / 自动翻车 / 被铐被关自动挣脱 (基于 getTrackedPrompts 的提示名)
+            if S.autoHeal and gate("autoHeal", 0.5) then
+                local humH = c:FindFirstChildOfClass("Humanoid")
+                if humH and humH.Health > 0 and humH.Health < (tonumber(CFG.healBelow) or 60) then
+                    local e = findPromptByKeys({ "medickit", "medic", "heal", "治疗" }, 80)
+                    if e and gate(e.part, CFG.hitGap) then fireInteract(e.part) end
+                end
+            end
+            if S.autoUnflip and gate("autoUnflip", 0.8) then
+                local e = findPromptByKeys({ "unflip" }, 100)
+                if e and gate(e.part, CFG.hitGap) then fireInteract(e.part) end
+            end
+            if S.autoEscape and gate("autoEscape", 0.8) then
+                local e = findPromptByKeys({ "arrestedhelpescape", "arrestedjail", "handcuffs", "handcuff", "escape", "jail" }, 100)
+                if e and gate(e.part, CFG.hitGap) then fireInteract(e.part) end
+            end
+            -- 自动打爆追兵轮胎 (通缉>0 且其他玩家坐在载具里)
+            if S.autoTire and (tonumber(LIVE.wanted) or 0) > 0 and gate("autoTire", tonumber(CFG.tireGap) or 1.2) then
+                attackTiresOfNearestPolice()
             end
 
             -- 防 AFK: 6~12s 内在 6 格范围随机挪一步 (固定时间戳, 不因每 tick 重掷而缩短)
@@ -1901,7 +2114,7 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
-Window:Tag({ Title = "v11", Color = "ElementBackground" })
+Window:Tag({ Title = "v14", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -1948,10 +2161,10 @@ end
 -- ---------- 生存 ----------
 local tabSurvive = Window:Tab({ Title = "生存", Icon = "heart" })
 local secStatus = tabSurvive:Section({ Title = "状态锁", Box = true, BoxBorder = true, Opened = true })
-addToggle(secStatus, "stamina", "体力 / 饥饿 锁 100", "setStaminaOrFood 每 0.1s 回写 100")
+addToggle(secStatus, "stamina", "体力锁 100", "每 0.1s 发 setStaminaOrFood(\"stamina\", 100)")
+addToggle(secStatus, "foodLock", "食物锁 100", "每 0.1s 发 setStaminaOrFood(\"food\", 100), 不开自动吃")
 addToggle(secStatus, "antiRagdoll", "防布娃娃 / 防饿 / 防累", "ragdoll false + starving false + tired false")
 addToggle(secStatus, "blockDamage", "拦截本机 takeDamage / ragdoll", "hook __namecall, 只拦 PlayerEvent")
-addToggle(secStatus, "autoEat", "自动吃 (Food < " .. CFG.eatBelow .. ")", "modifyInventory removeById=" .. CFG.foodId)
 
 -- ---------- 移动 / 基础 (v9) ----------
 local tabMove = Window:Tab({ Title = "移动", Icon = "move" })
@@ -2039,17 +2252,11 @@ secTP:Button({
     end,
 })
 secTP:Button({
-    Title = "上传最近载具 (enterVehicle)", Icon = "car",
+    Title = "召唤最近车辆到身边", Icon = "car",
     Callback = function()
-        local seat = nearestSeat()
-        local c = getChar()
-        if seat and c then
-            task.spawn(function()
-                pcall(function() PF:InvokeServer("enterVehicle", c, nil, seat) end)
-            end)
-        else
-            notify("载具", "附近没载具座位")
-        end
+        local ok, msg = summonVehicle(false)
+        if ok then notify("载具", "已把 " .. tostring(msg) .. " 召唤到身边")
+        else notify("载具", msg) end
     end,
 })
 
@@ -2192,6 +2399,15 @@ secShoot:Input({
     Title = "开火间隔(秒)", Value = tostring(CFG.fireGap),
     Callback = function(v) CFG.fireGap = math.max(0.05, tonumber(v) or CFG.fireGap) end,
 })
+secShoot:Input({
+    Title = "伤害倍率 damageFactor",
+    Desc = "实测抓包默认 1.5(爆头), 可填 0.5~10",
+    Value = tostring(CFG.damageFactor),
+    Callback = function(v)
+        local n = tonumber(v)
+        if n then CFG.damageFactor = math.max(0.1, math.min(20, n)) end
+    end,
+})
 
 local secCuff = tabFight:Section({ Title = "被捕", Box = true, BoxBorder = true, Opened = true })
 addToggle(secCuff, "autoUncuff", "自动解铐", "每 1s InvokeServer(handcuff, LP, false)")
@@ -2199,12 +2415,28 @@ addToggle(secCuff, "autoUncuff", "自动解铐", "每 1s InvokeServer(handcuff, 
 local secVeh = tabFight:Section({ Title = "载具", Box = true, BoxBorder = true, Opened = true })
 addToggle(secVeh, "vehSpeed", "档位锁 (gearSpeed 数值)", "实测协议: vehicle gearSpeed <数值>, 默认 121, 可在下方改数值")
 addToggle(secVeh, "vehFuel", "自动补油", "实测协议: propertyListener(Fuel NumberValue, 100), 已核对路径 Workspace.Gameplay.Vehicles.*.Config.Fuel")
+addToggle(secVeh, "infFuel", "无限油 (锁满)", "坐着时每 0.25s 把当前载具 Config.Fuel 写满并 propertyListener 同步服务端; 实测协议, 若服务端限制容量会封顶")
+secVeh:Slider({
+    Title = "满油数值",
+    Desc = "无限油/自动补油写入值 (当前 " .. CFG.fuelValue .. ")",
+    Value = { Min = 20, Max = 999, Default = CFG.fuelValue },
+    Step = 10,
+    Callback = function(v) CFG.fuelValue = v end,
+})
 secVeh:Input({
     Title = "档位锁数值 gearSpeed", Value = tostring(CFG.vehGear),
     Callback = function(v) CFG.vehGear = tonumber(v) or CFG.vehGear end,
 })
 secVeh:Button({
-    Title = "上最近载具", Icon = "car",
+    Title = "召唤车辆并上车", Icon = "car",
+    Callback = function()
+        local ok, msg = summonVehicle(true)
+        if ok then notify("载具", "已召唤 " .. tostring(msg) .. " 并自动上车")
+        else notify("载具", msg) end
+    end,
+})
+secVeh:Button({
+    Title = "远程上最近载具 (不召唤)", Icon = "armchair",
     Callback = function()
         local seat = nearestSeat()
         local c = getChar()
@@ -2399,6 +2631,13 @@ secExtExp:Button({
     end,
 })
 secExtExp:Button({
+    Title = "聚焦镜头 focusCamera", Icon = "camera",
+    Callback = function()
+        pcall(function() PE:FireServer("focusCamera") end)
+        notify("镜头", "已发送 focusCamera()")
+    end,
+})
+secExtExp:Button({
     Title = "调试: 打印最近 3 个收藏槽", Icon = "list",
     Callback = function()
         local out = {}
@@ -2408,6 +2647,28 @@ secExtExp:Button({
         end
         notify("收藏点", table.concat(out, " | "))
     end,
+})
+
+-- ---------- 辅助 (v14) ----------
+local tabAux = Window:Tab({ Title = "辅助", Icon = "life-buoy" })
+local secAux = tabAux:Section({ Title = "自动应急", Box = true, BoxBorder = true, Opened = true })
+addToggle(secAux, "autoHeal", "自动治疗 (血量低找 MedicKit)", "血量低于阈值自动触发附近 MedicKit 提示(interacted + talkToMission)")
+secAux:Slider({
+    Title = "自动治疗血量阈值",
+    Desc = "当前 " .. CFG.healBelow,
+    Value = { Min = 10, Max = 90, Default = CFG.healBelow },
+    Step = 5,
+    Callback = function(v) CFG.healBelow = v end,
+})
+addToggle(secAux, "autoUnflip", "自动翻车恢复 (Unflip)", "车翻/角色翻倒时自动触发附近 Unflip 提示")
+addToggle(secAux, "autoEscape", "被铐/被关自动挣脱", "自动触发 Handcuffs / ArrestedJail / ArrestedHelpEscape 提示")
+addToggle(secAux, "autoTire", "自动打爆追兵轮胎", "通缉>0 时对最近其他玩家所在的载具轮胎发 damage{targetTire,shotCode,pos}")
+secAux:Slider({
+    Title = "打轮胎距离上限",
+    Desc = "当前 " .. CFG.tireRange,
+    Value = { Min = 40, Max = 400, Default = CFG.tireRange },
+    Step = 10,
+    Callback = function(v) CFG.tireRange = v end,
 })
 
 -- ---------- 显示 ----------
@@ -2540,7 +2801,7 @@ secPre:Button({
     Title = "刷钱预设", Icon = "coins",
     Callback = function()
         setAll({
-            stamina = true, antiRagdoll = true, autoEat = true,
+            stamina = true, foodLock = true, antiRagdoll = true,
             autoInteract = true, steal = true, autoHack = true, farm = true,
             autoCash = true, autoBuy = true, showHud = true,
         })
@@ -2551,7 +2812,7 @@ secPre:Button({
     Title = "破解预设", Icon = "wrench",
     Callback = function()
         setAll({
-            stamina = true, antiRagdoll = true, autoEat = true,
+            stamina = true, foodLock = true, antiRagdoll = true,
             crackAll = true, autoATM = true, autoCash = true, autoBuy = true,
             showHud = true,
         })
@@ -2561,14 +2822,14 @@ secPre:Button({
 secPre:Button({
     Title = "任务预设", Icon = "list-checks",
     Callback = function()
-        setAll({ stamina = true, antiRagdoll = true, autoEat = true, autoInteract = true, showHud = true })
+        setAll({ stamina = true, foodLock = true, antiRagdoll = true, autoInteract = true, showHud = true })
         notify("预设", "任务")
     end,
 })
 secPre:Button({
     Title = "安全预设", Icon = "shield",
     Callback = function()
-        setAll({ stamina = true, autoEat = true, autoUncuff = true, showHud = true })
+        setAll({ stamina = true, foodLock = true, autoUncuff = true, showHud = true })
         notify("预设", "安全")
     end,
 })
@@ -2618,7 +2879,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy付费版 v11",
+    Title = "xloy付费版 v14",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -2661,6 +2922,8 @@ _G.StOrielHub = {
     notify = notify,
     crack = CRACK,
     evade = EVADE,
+    summonVehicle = summonVehicle,
+    attackTires = attackTiresOfNearestPolice,
     crackOnce = crackOnce,
     crackOne = crackOne,
     scanTargets = scanTargets,
@@ -2699,4 +2962,4 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v11, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v14, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
