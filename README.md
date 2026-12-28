@@ -202,7 +202,7 @@ git add . && git commit -m "update scripts" && git push
 |---|---|---|
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
 | `StOriel_Stealth.lua` | v6 | v5 + 修复 setStaminaOrFood/ragdoll/starving/tired 限频（0.05s），体力锁 100 不再被限频吞掉往下掉 |
-| `StOriel_Hub.lua` | v10 | 按 21:54 实测抓包修正：autoFire 发 `bullet{weaponName,posDestroyX,pos}` + `damage{target,bodyParts,shotCode,damageFactor,pos}`；其余同 v9（移动页签/抓包分离/v7-v8 全部功能） |
+| `StOriel_Hub.lua` | v11 | 新增「自动躲警察 autoEvade」：通缉>0 且其他玩家进入危险半径自动传到最远收藏槽/反向跳走（HUD 显示躲N）；其余同 v10 |
 | `StOriel_Focus.lua` | v5 | FOCUS 只留未确认项（wantedPointsReason / takeDamage / hideCharacterLocation / handcuff / hackingMinigame）+ ChangeMoney + 新 verb/remote；新增已抓 verb 进排除表；其余同 v4 |
 | `StOriel_Probe.lua` | v11 | 与 v10 相同 + 把 21:39~21:54 新抓到的 platform/focusCamera/stopRefuel/getTrackedPrompts/firstTimeSpawn/stopRespawnCharacter/sit/refuel 加入排除表 |
 | `StOriel_AllInOne.lua` | v3 | Stealth v6 + Hub v8 两段合并（不含抓包器） |

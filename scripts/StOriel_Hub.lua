@@ -1,5 +1,5 @@
 --[[
-    StOriel Hub v10 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v11 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -15,6 +15,8 @@
              自动开火补发真实 damage 结构 {target, bodyParts={{"Head",1}}, shotCode={原点,方向}, damageFactor=1.5, pos};
              combatMode(bool) / modifyInventory / propertyListener(Fuel,数值) / enterVehicle(char,nil,seat) 确认与实测一致;
              vehicle gearSpeed 实测为数值(如 30.25); Focus 把已确认的 verb 移出重点列表, 下次只抓剩余缺的
+    v11 新增: 扩展页「自动躲警察 (autoEvade)」—— 通缉>0 且其他玩家进入危险半径时,
+             自动传送到收藏槽里离对方最远的点(没存收藏点则朝反方向随机跳 220 格), 冷却 2s, 不会被重复触发
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -74,6 +76,9 @@ local CFG = {
     walkSpeed    = 55,     -- 移速修改默认值
     jumpPower    = 110,    -- 跳跃力强化默认值
     flySpeed     = 60,     -- 飞行速度默认值
+    evadeRadius  = 100,    -- 自动躲警察: 其他玩家靠近多少格内触发
+    evadeJump    = 220,    -- 自动躲警察: 没有收藏点时的反向跳跃距离
+    evadeGap     = 2.0,    -- 自动躲警察: 传送冷却(秒)
     savePath     = "StOrielHub_cfg.json",
     logCap       = 300,
 }
@@ -122,6 +127,8 @@ local S = {
     fly          = false,
     noclip       = false,
     fullbright   = false,
+    -- 自动躲警察 (v11)
+    autoEvade    = false,
 }
 
 -- 数据缓存 (AccessData)
@@ -1301,6 +1308,7 @@ local flyBV, flyHum = nil, nil
 local noclipSaved = {}      -- [BasePart] = 原 CanCollide
 local lightSaved = nil      -- 全亮前的 Lighting 原值
 local walkDirty, jumpDirty = false, false
+local EVADE = { count = 0 }   -- 自动躲警察触发次数
 
 local function stopFly()
     if flyBV then pcall(function() flyBV:Destroy() end) end
@@ -1634,6 +1642,43 @@ task.spawn(function()
                 end
             end
 
+            -- 自动躲警察: 通缉>0 且有其他玩家进入危险半径 → 传到最远收藏槽 / 反方向随机跳
+            if S.autoEvade and (tonumber(LIVE.wanted) or 0) > 0 then
+                local threat = nearestPlayer()
+                if threat then
+                    local tdist = (threat.root.Position - rp).Magnitude
+                    local triggerR = tonumber(CFG.evadeRadius) or 100
+                    if triggerR < 20 then triggerR = 20 end
+                    if tdist <= triggerR and gate("autoEvade", tonumber(CFG.evadeGap) or 2.0) then
+                        local tp = threat.root.Position
+                        local bestPos, bestScore = nil, -1
+                        for i = 1, 3 do
+                            local f = favs[i]
+                            if f then
+                                local df = (f - tp).Magnitude
+                                if df > bestScore then
+                                    bestScore = df
+                                    bestPos = f
+                                end
+                            end
+                        end
+                        if bestPos and bestScore > triggerR then
+                            teleportTo(bestPos)
+                        else
+                            local away = rp - tp
+                            if away.Magnitude < 1 then away = Vector3.new(1, 0, 0) end
+                            away = away.Unit
+                            local ang = (math.random() - 0.5) * math.rad(70)
+                            local dir = CFrame.Angles(0, ang, 0):VectorToWorldSpace(away)
+                            local jump = tonumber(CFG.evadeJump) or 220
+                            if jump < 50 then jump = 50 end
+                            teleportTo(rp + dir * jump + Vector3.new(0, 4, 0))
+                        end
+                        EVADE.count = EVADE.count + 1
+                    end
+                end
+            end
+
             -- 防 AFK: 6~12s 内在 6 格范围随机挪一步 (固定时间戳, 不因每 tick 重掷而缩短)
             if S.afkMove and os.clock() >= nextAfkAt then
                 nextAfkAt = os.clock() + math.random(CFG.afkGapMin, CFG.afkGapMax)
@@ -1767,11 +1812,11 @@ task.spawn(function()
             posTxt = string.format("%.0f,%.0f,%.0f", pp.X, pp.Y, pp.Z)
         end
         local text = string.format(
-            "Cash %s  Wanted %s  Food %s  Stamina %s  |  破%d 捡%d 买%d  |  玩%d FPS%d (%s)",
+            "Cash %s  Wanted %s  Food %s  Stamina %s  |  破%d 捡%d 买%d 躲%d  |  玩%d FPS%d (%s)",
             LIVE.cash, LIVE.wanted,
             LIVE.food and tostring(math.floor(LIVE.food)) or "?",
             LIVE.stamina and tostring(math.floor(LIVE.stamina)) or "?",
-            CRACK.cracked, CRACK.cash, CRACK.bought,
+            CRACK.cracked, CRACK.cash, CRACK.bought, EVADE.count,
             #Players:GetPlayers(), fpsValue, posTxt)
         if text ~= lastText then
             lastText = text
@@ -1856,7 +1901,7 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
-Window:Tag({ Title = "v10", Color = "ElementBackground" })
+Window:Tag({ Title = "v11", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -2311,6 +2356,21 @@ addToggle(secExt, "interactAll", "半径内全部提示都触发", "不止最近
 addToggle(secExt, "autoWanted", "自动清零通缉 (实验)", "通缉>0 时每 2.5s 发 wantedPointsReason 负值")
 addToggle(secExt, "infAmmo", "无限弹药 (本地, 实验)", "每 0.5s 把本地 Ammo 值写 999")
 addToggle(secExt, "autoFlee", "通缉≥1 自动逃到收藏槽 1", "先在传送页「保存当前位置 → 槽 1」才有效, 3s 冷却")
+addToggle(secExt, "autoEvade", "自动躲警察 (通缉时)", "通缉>0 且其他玩家进入危险半径: 传到离对方最远的收藏槽, 没收藏点则反方向随机跳走")
+secExt:Slider({
+    Title = "躲警察危险半径",
+    Desc = "其他玩家靠近多少格触发 (当前 " .. CFG.evadeRadius .. ")",
+    Value = { Min = 40, Max = 300, Default = CFG.evadeRadius },
+    Step = 10,
+    Callback = function(v) CFG.evadeRadius = v end,
+})
+secExt:Slider({
+    Title = "无收藏点跳跃距离",
+    Desc = "没有收藏点时朝反方向跳多少格 (当前 " .. CFG.evadeJump .. ")",
+    Value = { Min = 100, Max = 500, Default = CFG.evadeJump },
+    Step = 20,
+    Callback = function(v) CFG.evadeJump = v end,
+})
 addToggle(secExt, "autoPause", "通缉≥1 自动停手", "自动关掉 farm / steal / autoHack / crack 类开关, 防继续涨通缉")
 addToggle(secExt, "afkMove", "防 AFK 随机位移", "每 6~12s 在原地 6 格内随机挪一步")
 
@@ -2558,7 +2618,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy付费版 v10",
+    Title = "xloy付费版 v11",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -2600,6 +2660,7 @@ _G.StOrielHub = {
     log = LOG,
     notify = notify,
     crack = CRACK,
+    evade = EVADE,
     crackOnce = crackOnce,
     crackOne = crackOne,
     scanTargets = scanTargets,
@@ -2638,4 +2699,4 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v10, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v11, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
