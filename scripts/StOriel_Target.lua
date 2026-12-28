@@ -1,5 +1,5 @@
 --[[
-    StOriel Target v1 · 圣奥里 (StOriel) 8 项专项抓包器 (自带反作弊绕过)
+    StOriel Target v2 · 圣奥里 (StOriel) 8 项专项抓包器 (自带反作弊绕过)
     只盯还没确认的 8 组协议, 出站 + 入站 + InvokeServer 返回值全抓:
       1) wantedPointsReason           通缉涨/消时, 双向
       2) PlayerFunc:handcuff          被铐/解铐, 双向 + 返回值
@@ -11,6 +11,9 @@
       8) questCompleted / questFastTravel 任务名/快速传送全参数
     输出: 抓包数据/StOriel_target.log (多路径回退, 主路径写不进按顺序换)
     胶囊: 拖动移位, 单击展开/收起; 标题栏拖动面板
+    v2 修复: namecall wrapper 全程 pcall 保护 + getnamecallmethod 失败直接放行;
+             之前 hook 内部(去重/序列化)一旦抛错会让游戏对 PlayerFunc 的调用报错,
+             表现为破解电路/交互按钮点了没反应并弹红条
     卸载: _G.StOrielTarget.destroy()
 ]]
 
@@ -366,34 +369,52 @@ local hookOK, alive, running = false, true, true
 local hookErrs = 0
 
 do
+    -- 抓包自身逻辑: 只在 pcall 里跑, 任何异常只累加 hookErrs, 绝不冒到游戏调用者
+    local function safeOut(self, method, ...)
+        local label = targets[self]
+        if not label then return false end
+        local args = table.pack(...)
+        local verb = args[1]
+        local hit = TARGET_REMOTES[label] == true or isTargetVerb(label, verb)
+        if not (hit and ST.rec) then return false end
+        local key = label .. ":" .. method .. ":" .. tostring(verb)
+        if wantLog(key, args) then
+            logLine("TGT", "OUT", label, method, args)
+        end
+        return true
+    end
+
+    local function safeRet(label, method, args, rets)
+        local verb = args[1]
+        local hit = TARGET_REMOTES[label] == true or isTargetVerb(label, verb)
+        if not (hit and ST.rec) then return end
+        local key = "RET:" .. label .. ":" .. tostring(verb)
+        if wantLog(key, rets) then
+            logLine("TGT-RET", "RET", label, method, rets)
+        end
+    end
+
     local function wrapper(self, ...)
         if not alive or not oldNamecall then
             if oldNamecall then return oldNamecall(self, ...) end
             return nil
         end
-        local method = getnamecallmethod()
-        if (method == "FireServer" or method == "InvokeServer") and targets[self] then
-            local label = targets[self]
-            local args = table.pack(...)
-            local verb = args[1]
-            local hit = TARGET_REMOTES[label] == true or isTargetVerb(label, verb)
-            if hit and ST.rec and hookErrs < 100 then
-                local key = label .. ":" .. method .. ":" .. tostring(verb)
-                if wantLog(key, args) then
-                    local okL = pcall(logLine, "TGT", "OUT", label, method, args)
-                    if not okL then hookErrs = hookErrs + 1 end
+        -- getnamecallmethod 在多层 hook / 手机执行器上可能抛错或返回 nil: 失败就原样放行
+        local okM, method = pcall(getnamecallmethod)
+        if not okM then method = nil end
+        if (method == "FireServer" or method == "InvokeServer") and hookErrs < 100 then
+            local okT, label = pcall(function() return targets[self] end)
+            if okT and label then
+                local okH, acted = pcall(safeOut, self, method, ...)
+                if not okH then
+                    hookErrs = hookErrs + 1
+                elseif method == "InvokeServer" and acted then
+                    local args = table.pack(...)
+                    local rets = table.pack(oldNamecall(self, ...))
+                    local okR = pcall(safeRet, label, method, args, rets)
+                    if not okR then hookErrs = hookErrs + 1 end
+                    return table.unpack(rets, 1, rets.n)
                 end
-            end
-            if method == "InvokeServer" then
-                local rets = table.pack(oldNamecall(self, ...))
-                if hit and ST.rec and hookErrs < 100 then
-                    local key = "RET:" .. label .. ":" .. tostring(verb)
-                    if wantLog(key, rets) then
-                        local okR = pcall(logLine, "TGT-RET", "RET", label, method, rets)
-                        if not okR then hookErrs = hookErrs + 1 end
-                    end
-                end
-                return table.unpack(rets, 1, rets.n)
             end
         end
         return oldNamecall(self, ...)
@@ -446,11 +467,13 @@ for _, e in ipairs(evList) do
                     end
                 end
                 if hit and hookErrs < 100 then
-                    local key = "IN:" .. label .. ":" .. (type(verb) == "string" and verb or type(verb))
-                    if wantLog(key, args) then
-                        local okL = pcall(logLine, "TGT-IN", "IN", label, nil, args)
-                        if not okL then hookErrs = hookErrs + 1 end
-                    end
+                    local okL = pcall(function()
+                        local key = "IN:" .. label .. ":" .. (type(verb) == "string" and verb or type(verb))
+                        if wantLog(key, args) then
+                            logLine("TGT-IN", "IN", label, nil, args)
+                        end
+                    end)
+                    if not okL then hookErrs = hookErrs + 1 end
                 end
             end)
         end)
@@ -753,6 +776,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Target] 就绪 v1(8 项专项抓包), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
+print(string.format("[Target] 就绪 v2(8 项专项抓包), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
     tostring(hookOK), #evList,
     tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))), tostring(__stealthState)))

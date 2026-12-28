@@ -1,5 +1,5 @@
 --[[
-    StOriel Hub v14 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v15 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -25,6 +25,8 @@
              自动治疗(MedicKit)/自动翻车(Unflip)/被铐被关自动挣脱(Handcuffs/ArrestedJail/HelpEscape)/
              自动打爆追兵轮胎(damage.targetTire); 自动补油升级为 refuel+stopRefuel 协议; 伤害倍率滑块;
              focusCamera 按钮
+    v15 修复: namecall wrapper 的 getnamecallmethod() 加 pcall 保护 —— 多脚本 hook 叠加时
+             它抛错/返回 nil 不再让 PlayerFunc 的 InvokeServer 报错(破解电路等交互按钮失效的问题)
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -1130,8 +1132,8 @@ do
             if oldNamecall then return oldNamecall(self, ...) end
             return nil
         end
-        local method = getnamecallmethod()
-        if (method == "FireServer" or method == "InvokeServer")
+        local okM, method = pcall(getnamecallmethod)
+        if okM and (method == "FireServer" or method == "InvokeServer")
             and (self == PE or self == PF or self == UE or self == CM) then
             local args = table.pack(...)   -- vararg 必须先收到外层, 内层函数不能直接 ... 
             local ok, block = pcall(function()
@@ -2114,7 +2116,7 @@ if UIS.TouchEnabled then
     pcall(function() Window:SetUIScale(0.82) end)
 end
 
-Window:Tag({ Title = "v14", Color = "ElementBackground" })
+Window:Tag({ Title = "v15", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -2879,7 +2881,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy付费版 v14",
+    Title = "xloy付费版 v15",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -2962,4 +2964,4 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v14, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v15, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))

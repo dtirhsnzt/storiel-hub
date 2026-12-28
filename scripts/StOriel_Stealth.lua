@@ -1,5 +1,5 @@
 --[[
-    StOriel Stealth v6 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
+    StOriel Stealth v7 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
     运行环境: 任意 Roblox Lua 执行器; 与 StOriel_Hub 可同时运行 (namecall 链式叠加)
     建议加载顺序: 先 Stealth, 再 Hub, 最后 Probe(可选) —— 卸载 Hub 时 Hook 会回落到 Stealth
 
@@ -18,6 +18,8 @@
              事件不再用 IsA 过滤; 告警关 Hub 只改布尔开关; 传送链中止可恢复
     v6 修复: setStaminaOrFood / ragdoll / starving / tired 限频从 0.3~0.8s 放宽到 0.05s,
              允许 Hub 的 10Hz 体力锁/防布娃娃回写通过(之前被限频吞掉导致体力锁 100 仍往下掉)
+    v7 修复: wrapper 里 getnamecallmethod() 改为 pcall 保护; 多层 hook 叠加/手机执行器上
+             该方法抛错或返回 nil 时直接放行原调用, 不再让 PlayerFunc 调用报错(玩法按钮失效)
     卸载: _G.StOrielStealth.destroy()
 ]]
 
@@ -479,8 +481,9 @@ local function wrapper(self, ...)
     if (tpInternal or not alive) and oldNamecall then
         return oldNamecall(self, ...)
     end
-    local method = getnamecallmethod()
-    if method == "FireServer" or method == "InvokeServer" then
+    -- getnamecallmethod 在多层 newcclosure 叠加时可能抛错/返回 nil, 出错就直接放行, 绝不炸调用
+    local okM, method = pcall(getnamecallmethod)
+    if okM and (method == "FireServer" or method == "InvokeServer") then
         local ok, allow = pcall(guard, self, method, ...)
         if ok and allow == false then
             return nil
@@ -489,6 +492,7 @@ local function wrapper(self, ...)
     if oldNamecall then
         return oldNamecall(self, ...)
     end
+    return nil
 end
 
 -- ================= 装 hook: raw 元表优先, 失败退 hookmetamethod =================
@@ -628,6 +632,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Stealth] 就绪 v6 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
+print(string.format("[Stealth] 就绪 v7 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
     tostring(hookOK), STAT.hookMode, scanCount, tostring(GA ~= nil),
     CFG.tpChain and "开" or "关", tostring(STAT.rulesTouched), STAT.scriptsOff))
