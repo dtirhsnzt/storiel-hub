@@ -49,7 +49,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 │   ├── StOriel_Hub.lua         功能面板 v15（WindUI，xloy付费版）
 │   ├── StOriel_Probe.lua       抓包器 v11（原生 UI + 形状通道）
 │   ├── StOriel_Focus.lua       定向抓包器 v5（只抓还没确认的协议）
-│   └── StOriel_Target.lua      8 项专项抓包器 v2（出站+入站+返回, 抓 8 组未确认协议）
+│   └── StOriel_Target.lua      8 项专项抓包器 v3（出站+入站+返回, 抓 8 组未确认协议）
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
 ├── tools/
@@ -214,7 +214,7 @@ git add . && git commit -m "update scripts" && git push
 | `StOriel_Hub.lua` | v15 | v14 + namecall wrapper 的 `getnamecallmethod()` 加 pcall 保护，修复多脚本 hook 叠加时 PlayerFunc 调用报错（破解电路等交互按钮失效） |
 | `StOriel_Focus.lua` | v5 | FOCUS 只留未确认项（wantedPointsReason / takeDamage / hideCharacterLocation / handcuff / hackingMinigame）+ ChangeMoney + 新 verb/remote；新增已抓 verb 进排除表；其余同 v4 |
 | `StOriel_Probe.lua` | v11 | 与 v10 相同 + 把 21:39~21:54 新抓到的 platform/focusCamera/stopRefuel/getTrackedPrompts/firstTimeSpawn/stopRespawnCharacter/sit/refuel 加入排除表 |
-| `StOriel_Target.lua` | v2 | v1 + namecall wrapper 全程 pcall 保护（去重/序列化抛错不再冒到游戏）、`getnamecallmethod` 失败直接放行；其余同 v1 |
+| `StOriel_Target.lua` | v3 | v2 + 防漏抓：按 remote 实例名匹配（修 ChangeMoney label bug）、入站挂全部 RemoteEvent/UnreliableEvent、verb 藏 table/移位也认（ALL_VERBS）、运行期新增 remote 自动纳入、错误不再停止抓包、去重上限放宽到 24/500、长 payload 不截断、RET 带 verb、启动清空旧日志 |
 | `StOriel_AllInOne.lua` | v5 | Stealth v8 + Hub v15 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
 
 ## 许可

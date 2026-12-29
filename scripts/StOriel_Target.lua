@@ -1,5 +1,5 @@
 --[[
-    StOriel Target v2 · 圣奥里 (StOriel) 8 项专项抓包器 (自带反作弊绕过)
+    StOriel Target v3 · 圣奥里 (StOriel) 8 项专项抓包器 (自带反作弊绕过)
     只盯还没确认的 8 组协议, 出站 + 入站 + InvokeServer 返回值全抓:
       1) wantedPointsReason           通缉涨/消时, 双向
       2) PlayerFunc:handcuff          被铐/解铐, 双向 + 返回值
@@ -14,6 +14,17 @@
     v2 修复: namecall wrapper 全程 pcall 保护 + getnamecallmethod 失败直接放行;
              之前 hook 内部(去重/序列化)一旦抛错会让游戏对 PlayerFunc 的调用报错,
              表现为破解电路/交互按钮点了没反应并弹红条
+    v3 修复(防漏抓/防抓错):
+       1) 协议表按 remote 实例名匹配: 修复 ChangeMoney 不在 Remote 文件夹时 label 变成
+          "ReplicatedStorage.ChangeMoney" 导致整条 remote 不抓的 bug
+       2) 入站监听挂到所有 RemoteEvent/UnreliableRemoteEvent, 不再只认 PlayerEvent/UnreliableEvent
+       3) verb 检测支持藏在 table 里 / 不在第一个参数(扫前 3 个参数浅层) + 任意 remote 出现
+          已知 verb 都抓(ALL_VERBS); PlayerEvent 系列的 verb 换 remote 也能命中
+       4) 运行中新出现的 remote (game.DescendantAdded) 自动纳入
+       5) hook 内部异常不再在 100 次后停止抓包; 签名计算失败也照样记录(不丢)
+       6) 去重上限放宽 (maxPerSig 24 / maxPerKey 500), 长 payload 不截断 (1400/1800 字符)
+       7) RET 行带上 verb: PlayerFunc:InvokeServer[talkToMission](...) 能直接和出站对上
+       8) 每次启动优先覆盖写新日志(清空上次内容), 不再和旧 run 的行混在一起
     卸载: _G.StOrielTarget.destroy()
 ]]
 
@@ -77,11 +88,11 @@ local CFG = {
     maxBuf     = 200,
     maxShow    = 12,
     dedupGap   = 0.25,
-    maxPerSig  = 6,      -- 同 key 同参数形状最多记 6 条
-    maxPerKey  = 80,     -- 同 key 每次运行硬上限
+    maxPerSig  = 24,     -- 同 key 同参数形状最多记 24 条 (v3: 原 6 太少)
+    maxPerKey  = 500,    -- 同 key 上限 (v3: 原 80, 防高频 verb 挤爆后漏抓)
     chunk      = 60000,
-    maxSample  = 700,
-    maxLine    = 900,
+    maxSample  = 1400,   -- v3: 原 700, 大 payload 不截断
+    maxLine    = 1800,   -- v3: 原 900
     logPaths   = {
         "抓包数据/StOriel_target.log",
         "StOriel_target.log",
@@ -115,9 +126,11 @@ local HARD_VERBS = {
     wantedPointsReason = true, handcuff = true, hackingMinigame = true,
     hideCharacterLocation = true, takeDamage = true,
     questCompleted = true, questFastTravel = true,
+    talkToMission = true,   -- v3: 换 remote 出现也抓 (破解/交任务入口)
 }
 
-local targets = {}   -- [Instance] = label
+local targets = {}      -- [Instance] = label (日志显示用)
+local targetNames = {}  -- [Instance] = remote 实例名 (匹配协议表用, 修 ChangeMoney label bug)
 local evList = {}
 local function shortLabel(d)
     local p = d.Parent
@@ -125,16 +138,23 @@ local function shortLabel(d)
     if p then return p.Name .. "." .. d.Name end
     return d.Name
 end
-for _, d in ipairs(RS:GetDescendants()) do
+-- v3: 返回新登记的 evList 条目(若是事件类 remote), 否则 nil; 已登记返回 nil
+local function registerRemote(d)
+    if targets[d] then return nil end
     local cn = d.ClassName
-    if cn == "RemoteEvent" or cn == "RemoteFunction" or cn == "UnreliableRemoteEvent" then
-        local label = shortLabel(d)
-        targets[d] = label
-        if cn == "RemoteEvent" or cn == "UnreliableRemoteEvent" then
-            evList[#evList + 1] = { remote = d, label = label }
-        end
+    if cn ~= "RemoteEvent" and cn ~= "RemoteFunction" and cn ~= "UnreliableRemoteEvent" then return nil end
+    local label = shortLabel(d)
+    targets[d] = label
+    local okN, nm = pcall(function() return d.Name end)
+    targetNames[d] = (okN and type(nm) == "string") and nm or label
+    if cn == "RemoteEvent" or cn == "UnreliableRemoteEvent" then
+        local ent = { remote = d, label = label, name = targetNames[d] }
+        evList[#evList + 1] = ent
+        return ent
     end
+    return nil
 end
+for _, d in ipairs(RS:GetDescendants()) do registerRemote(d) end
 
 -- ================= 序列化 =================
 local function ser(v, depth)
@@ -142,7 +162,7 @@ local function ser(v, depth)
     local t = typeof(v)
     if t == "string" then
         local s = v:gsub("\n", " ")
-        if #s > 160 then s = s:sub(1, 157) .. "..." end
+        if #s > 300 then s = s:sub(1, 297) .. "..." end
         return string.format("%q", s)
     elseif t == "number" then
         if v == math.floor(v) and math.abs(v) < 1e12 then return tostring(v) end
@@ -159,13 +179,16 @@ local function ser(v, depth)
         local p = v.Position
         return string.format("CF(%.1f,%.1f,%.1f)", p.X, p.Y, p.Z)
     elseif t == "table" then
-        if depth >= 3 then return "{...}" end
+        if depth >= 4 then return "{...}" end
         local out, n = {}, 0
-        for k, val in pairs(v) do
-            n = n + 1
-            if n > 18 then out[#out + 1] = "..." break end
-            out[#out + 1] = tostring(k) .. "=" .. ser(val, depth + 1)
-        end
+        local okp = pcall(function()
+            for k, val in pairs(v) do
+                n = n + 1
+                if n > 30 then out[#out + 1] = "..." break end
+                out[#out + 1] = tostring(k) .. "=" .. ser(val, depth + 1)
+            end
+        end)
+        if not okp then out[#out + 1] = "<unreadable>" end
         return "{" .. table.concat(out, ",") .. "}"
     end
     return "<" .. t .. ">"
@@ -269,6 +292,8 @@ end
 
 FILE.path = pickPath()
 if FILE.path then
+    -- v3: 先清空上次的日志(有 writefile 时), 避免新旧混在一起分不清
+    if FS.write then pcall(FS.write, FILE.path, "") end
     local head = "-- StOriel Target log " .. os.date("%Y-%m-%d %H:%M:%S") ..
         " | PlaceId=" .. tostring(game.PlaceId) .. " | 8 项专项抓包\n"
     FILE.ready = writeChunked(FILE.path, head)
@@ -310,7 +335,7 @@ local function argsSig(args)
     return table.concat(parts, "|")
 end
 
-local function wantLog(key, args)
+local function wantLogUnsafe(key, args)
     local now = os.clock()
     if seenAt[key] and now - seenAt[key] < CFG.dedupGap then
         STAT.skipped = STAT.skipped + 1
@@ -333,6 +358,25 @@ local function wantLog(key, args)
     return true
 end
 
+-- v3: 签名/去重计算内部出错时不再丢这一条, 退回只按时间窗+key上限判
+local function wantLog(key, args)
+    local ok, res = pcall(wantLogUnsafe, key, args)
+    if ok then return res end
+    local now = os.clock()
+    if seenAt[key] and now - seenAt[key] < CFG.dedupGap then
+        STAT.skipped = STAT.skipped + 1
+        return false
+    end
+    seenAt[key] = now
+    local kc = (keyCount[key] or 0) + 1
+    if kc > CFG.maxPerKey then
+        STAT.skipped = STAT.skipped + 1
+        return false
+    end
+    keyCount[key] = kc
+    return true
+end
+
 local function pushLine(tag, line)
     if #line > CFG.maxLine then line = line:sub(1, CFG.maxLine - 3) .. "..." end
     BUF[#BUF + 1] = { line = line, lower = line:lower() }
@@ -345,9 +389,10 @@ local function pushLine(tag, line)
     if ST.rec and ST.fileOn then fileQueue(line) end
 end
 
-local function logLine(kind, dir, label, method, args)
+local function logLine(kind, dir, label, method, args, verb)
     local head = label
     if method then head = label .. ":" .. method end
+    if verb ~= nil then head = head .. "[" .. tostring(verb) .. "]" end
     local line = string.format("[%s] [%s] %s %s(%s)",
         os.date("%H:%M:%S"), kind, dir, head, joinArgs(args))
     if dir == "OUT" then STAT.outN = STAT.outN + 1
@@ -356,11 +401,57 @@ local function logLine(kind, dir, label, method, args)
     pushLine(kind, line)
 end
 
-local function isTargetVerb(label, verb)
+-- v3: 所有已知 verb 的并集 (含 HARD_VERBS + 各 remote 表); 任何 remote 出现都算命中
+local ALL_VERBS = {}
+for _, set in pairs(TARGET_VERBS) do
+    for k in pairs(set) do ALL_VERBS[k] = true end
+end
+for k in pairs(HARD_VERBS) do ALL_VERBS[k] = true end
+
+local function isTargetVerb(name, label, verb)
     if type(verb) ~= "string" then return false end
-    local set = TARGET_VERBS[label]
+    local set = name and TARGET_VERBS[name]
     if set and set[verb] then return true end
-    return HARD_VERBS[verb] == true
+    set = label and TARGET_VERBS[label]
+    if set and set[verb] then return true end
+    return ALL_VERBS[verb] == true
+end
+
+local function isTargetRemote(name, label)
+    return (name and TARGET_REMOTES[name] == true) or (label and TARGET_REMOTES[label] == true)
+end
+
+-- v3: 找 verb —— 先看第一个参数, 再看前 4 个参数; table 里递归两层扫 value/key, 防 verb 藏表里或挪位
+local function findVerb(name, label, args)
+    local v1 = args[1]
+    if type(v1) == "string" and isTargetVerb(name, label, v1) then return v1 end
+    local total = args.n or #args
+    for i = 1, math.min(total, 4) do
+        local a = args[i]
+        if i > 1 and type(a) == "string" and isTargetVerb(name, label, a) then
+            return a
+        elseif type(a) == "table" then
+            local found
+            pcall(function()
+                local function scan(t, depth)
+                    local n = 0
+                    for k, v in pairs(t) do
+                        n = n + 1
+                        if n > 24 then break end
+                        if type(v) == "string" and ALL_VERBS[v] then found = v return end
+                        if type(k) == "string" and ALL_VERBS[k] then found = k return end
+                        if depth < 1 and type(v) == "table" then
+                            scan(v, depth + 1)
+                            if found then return end
+                        end
+                    end
+                end
+                scan(a, 0)
+            end)
+            if found then return found end
+        end
+    end
+    return nil
 end
 
 -- ================= hook =================
@@ -369,28 +460,25 @@ local hookOK, alive, running = false, true, true
 local hookErrs = 0
 
 do
-    -- 抓包自身逻辑: 只在 pcall 里跑, 任何异常只累加 hookErrs, 绝不冒到游戏调用者
-    local function safeOut(self, method, ...)
-        local label = targets[self]
-        if not label then return false end
+    -- 抓包自身逻辑: 只在 pcall 里跑, 任何异常只累加 hookErrs(不停止抓包), 绝不冒到游戏调用者
+    -- 返回: 命中的 verb 字符串 (没命中/暂停记录返回 nil)
+    local function safeOut(label, name, method, ...)
         local args = table.pack(...)
-        local verb = args[1]
-        local hit = TARGET_REMOTES[label] == true or isTargetVerb(label, verb)
-        if not (hit and ST.rec) then return false end
+        local verb = findVerb(name, label, args)
+        if not verb then return nil end
+        if not ST.rec then return nil end
         local key = label .. ":" .. method .. ":" .. tostring(verb)
         if wantLog(key, args) then
-            logLine("TGT", "OUT", label, method, args)
+            logLine("TGT", "OUT", label, method, args, verb)
         end
-        return true
+        return verb
     end
 
-    local function safeRet(label, method, args, rets)
-        local verb = args[1]
-        local hit = TARGET_REMOTES[label] == true or isTargetVerb(label, verb)
-        if not (hit and ST.rec) then return end
+    local function safeRet(label, method, args, rets, verb)
+        if not ST.rec then return end
         local key = "RET:" .. label .. ":" .. tostring(verb)
         if wantLog(key, rets) then
-            logLine("TGT-RET", "RET", label, method, rets)
+            logLine("TGT-RET", "RET", label, method, rets, verb)
         end
     end
 
@@ -401,17 +489,16 @@ do
         end
         -- getnamecallmethod 在多层 hook / 手机执行器上可能抛错或返回 nil: 失败就原样放行
         local okM, method = pcall(getnamecallmethod)
-        if not okM then method = nil end
-        if (method == "FireServer" or method == "InvokeServer") and hookErrs < 100 then
-            local okT, label = pcall(function() return targets[self] end)
-            if okT and label then
-                local okH, acted = pcall(safeOut, self, method, ...)
+        if okM and (method == "FireServer" or method == "InvokeServer") then
+            local label = targets[self]
+            if label then
+                local okH, verb = pcall(safeOut, label, targetNames[self], method, ...)
                 if not okH then
                     hookErrs = hookErrs + 1
-                elseif method == "InvokeServer" and acted then
+                elseif verb and method == "InvokeServer" then
                     local args = table.pack(...)
                     local rets = table.pack(oldNamecall(self, ...))
-                    local okR = pcall(safeRet, label, method, args, rets)
+                    local okR = pcall(safeRet, label, method, args, rets, verb)
                     if not okR then hookErrs = hookErrs + 1 end
                     return table.unpack(rets, 1, rets.n)
                 end
@@ -449,36 +536,52 @@ do
     end
 end
 
--- 入站监听: 抓服务端发来的 wantedPointsReason / takeDamage / ChangeMoney 等
+-- 入站监听 (v3): 所有 RemoteEvent/UnreliableRemoteEvent 都挂, 不再按 label 白名单挑
 local inConns = {}
-for _, e in ipairs(evList) do
-    if e.label == "PlayerEvent" or e.label == "UnreliableEvent" or TARGET_REMOTES[e.label] then
+local connectIn
+do
+    local function onInbound(label, name, ...)
+        if not ST.rec then return end
+        local args = table.pack(...)
+        local always = isTargetRemote(name, label)
+        local verb
+        if always then
+            verb = (type(args[1]) == "string" and args[1]) or "<remote>"
+        else
+            verb = findVerb(name, label, args)
+        end
+        if not verb then return end
+        local key = "IN:" .. label .. ":" .. tostring(verb)
+        if wantLog(key, args) then
+            logLine("TGT-IN", "IN", label, nil, args, verb)
+        end
+    end
+
+    connectIn = function(e)
+        if not e or e.conn then return end
+        local remote = e.remote
         pcall(function()
-            inConns[#inConns + 1] = e.remote.OnClientEvent:Connect(function(...)
-                if not ST.rec then return end
-                local args = table.pack(...)
-                local label = e.label
-                local verb = args[1]
-                local hit = TARGET_REMOTES[label] == true or isTargetVerb(label, verb)
-                -- 入站 payload 可能把 verb 藏在表里
-                if not hit and type(verb) == "table" then
-                    for _, v in pairs(verb) do
-                        if type(v) == "string" and HARD_VERBS[v] then hit = true break end
-                    end
-                end
-                if hit and hookErrs < 100 then
-                    local okL = pcall(function()
-                        local key = "IN:" .. label .. ":" .. (type(verb) == "string" and verb or type(verb))
-                        if wantLog(key, args) then
-                            logLine("TGT-IN", "IN", label, nil, args)
-                        end
-                    end)
-                    if not okL then hookErrs = hookErrs + 1 end
-                end
+            local c = remote.OnClientEvent:Connect(function(...)
+                local okL = pcall(onInbound, e.label, e.name, ...)
+                if not okL then hookErrs = hookErrs + 1 end
             end)
+            e.conn = c
+            inConns[#inConns + 1] = c
         end)
     end
+
+    for _, e in ipairs(evList) do connectIn(e) end
 end
+
+-- v3: 运行期新增的 remote (Streaming/克隆) 也自动抓
+pcall(function()
+    local c = game.DescendantAdded:Connect(function(d)
+        if not running then return end
+        local ent = registerRemote(d)
+        if ent then connectIn(ent) end
+    end)
+    inConns[#inConns + 1] = c
+end)
 
 -- ================= 原生 UI =================
 local C_BG, C_PANEL, C_HEAD = Color3.fromRGB(18, 18, 24), Color3.fromRGB(24, 24, 32), Color3.fromRGB(32, 32, 42)
@@ -766,7 +869,7 @@ if type(getgenv) == "function" then
                 hits = STAT.hits, outN = STAT.outN, inN = STAT.inN, retN = STAT.retN,
                 skipped = STAT.skipped, dropped = STAT.dropped,
                 path = FILE.path, wrote = FILE.wrote, ready = FILE.ready,
-                errCount = FILE.errCount, rec = ST.rec,
+                errCount = FILE.errCount, rec = ST.rec, errs = hookErrs, remotes = #evList,
             }
         end
         g.StOrielTargetStop = function()
@@ -776,6 +879,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Target] 就绪 v2(8 项专项抓包), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
+print(string.format("[Target] 就绪 v3(8 项专项抓包), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
     tostring(hookOK), #evList,
     tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))), tostring(__stealthState)))
