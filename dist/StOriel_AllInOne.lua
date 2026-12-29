@@ -32,7 +32,7 @@ task.wait(0.3)
 -- ======================= part 1/2: StOriel_Stealth.lua (StOrielStealth) =======================
 local __ok1, __err1 = pcall(function()
 --[[
-    StOriel Stealth v7 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
+    StOriel Stealth v8 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
     运行环境: 任意 Roblox Lua 执行器; 与 StOriel_Hub 可同时运行 (namecall 链式叠加)
     建议加载顺序: 先 Stealth, 再 Hub, 最后 Probe(可选) —— 卸载 Hub 时 Hook 会回落到 Stealth
 
@@ -53,6 +53,15 @@ local __ok1, __err1 = pcall(function()
              允许 Hub 的 10Hz 体力锁/防布娃娃回写通过(之前被限频吞掉导致体力锁 100 仍往下掉)
     v7 修复: wrapper 里 getnamecallmethod() 改为 pcall 保护; 多层 hook 叠加/手机执行器上
              该方法抛错或返回 nil 时直接放行原调用, 不再让 PlayerFunc 调用报错(玩法按钮失效)
+    v8 稳化(按实测不稳原因逐条修):
+       1) 名字可疑拦截只对执行器线程生效, 游戏自身的 remote 一律不动(以前 report/flag 类
+          正常 remote 被误吞会弄坏游戏功能); GA 上报仍然无条件吞
+       2) 告警后不再静默丢包(quietAfterAlert 默认 0), 也不再一刀切关全部开关, 只关
+          自动开火/传送/刷钱等危险项, 移动/ESP 等保持原样
+       3) 没有 checkcaller 的执行器不再"全限"(会把游戏自身调用也限频吞掉), 改为只观察
+       4) 限频 gaps 放宽起手类调用 (equipItem/modifyInventory/quest*/bullet 等),
+          避免装备/交互调用被静默吞掉导致"点了解码没反应"
+       5) hook watchdog: 每 2 秒检查, __namecall 被还原成原函数且 15 秒无调用时自动重装
     卸载: _G.StOrielStealth.destroy()
 ]]
 
@@ -86,8 +95,11 @@ local CFG = {
     downgradeRules  = true,   -- 本地 GameRules.antiCheat = false
     humanize        = true,   -- 限频 + 抖动
     onlyExecutor    = true,   -- true=只限执行器线程的调用(不动游戏本身), false=全限
-    autoStopOnAlert = true,   -- 可疑检测消息 → 关 Hub 开关
-    quietAfterAlert = 15,     -- 告警后多少秒内拦掉执行器发起的全部 PE/PF/UE 调用
+    autoStopOnAlert = true,   -- 可疑检测消息 → 只关危险开关(见 DANGER_SWITCHES)
+    quietAfterAlert = 0,      -- v8: 告警后不再静默丢包(置 0)。想用旧行为可设 15
+    noCheckcallerAssumeExec = false, -- 没有 checkcaller 时是否仍当成执行器(默认否=只观察不拦不压, 不伤游戏)
+    hookWatchdog    = true,   -- v8: __namecall 被还原时自动重装
+    watchdogSilence = 15,     -- v8: 多久没有 wrapper 调用就认为 hook 掉了(秒)
     maxTeleport     = 500,    -- charPivotTo 单段上限 (studs)
     tpChain         = true,   -- 超距传送拆成多段短跳而不是直接拒绝
     hopDelay        = 0.35,   -- 短跳间隔(秒), 实际乘 0.9~1.1 抖动
@@ -111,19 +123,20 @@ local CFG = {
         ["exploit detected"] = true,
         ["you have been kicked"] = true,
     },
-    -- 每 verb 最小间隔(秒), 实际乘 0.8~1.2 抖动。只作用于 FireServer
+    -- 每 verb 最小间隔(秒), 实际乘 0.8~1.2 抖动。只作用于执行器线程的 FireServer
+    -- v8 放宽起手/连发类: 装备、背包、任务、子弹、伤害 — 否则 Hub 的连续操作会被静默吞掉
     gaps = {
-        charPivotTo      = 0.80,
-        interacted       = 0.15,
-        bullet           = 0.12,
-        damage           = 0.10,
+        charPivotTo      = 0.25,
+        interacted       = 0.10,
+        bullet           = 0.05,
+        damage           = 0.05,
         charRot          = 0.05,
         -- 体力/饥饿锁与防布娃娃由 Hub 每 0.1s 回写, 这里必须放行 10Hz 否则锁 100 会往下掉
         setStaminaOrFood = 0.05,
-        questCompleted   = 0.50,
-        questFastTravel  = 0.80,
-        equipItem        = 0.25,
-        modifyInventory  = 0.40,
+        questCompleted   = 0.25,
+        questFastTravel  = 0.35,
+        equipItem        = 0.08,
+        modifyInventory  = 0.15,
         ragdoll          = 0.05,
         starving         = 0.05,
         tired            = 0.05,
@@ -146,11 +159,14 @@ local STAT = {
     rulesTouched = false,
     scriptsOff   = 0,    -- freezeLocalAC 关掉的脚本数
     hookMode     = "none",
+    hookReinstalls = 0,  -- v8: watchdog 自动重装次数
 }
 
 local alive = true
 local oldNamecall = nil
 local hookedNamecall = nil
+local baseNamecall = nil      -- v8: 首次安装前 mt.__namecall 的原值, watchdog 用它判断是否被还原
+local lastCallAt = os.clock() -- v8: wrapper 最近一次被调用的时间
 local hookOK = false
 local tpBusy = false
 local tpInternal = false -- 链式短跳期间为 true, 让 wrapper 直接放行
@@ -196,11 +212,14 @@ local function nameAllowed(name)
 end
 
 -- 返回: 是否拦截, 记账用的名字
-local function shouldBlock(self)
+-- isExec: 是否执行器线程发起的调用。v8 起非执行器调用只可能被 GA 规则吞,
+-- 名字规则不碰游戏自身 remote (以前 report/flag/moderat 类正常 remote 会被误吞弄坏玩法)
+local function shouldBlock(self, isExec)
     if self == GA then
         if CFG.blockReportGA then return true, "ReportGoogleAnalyticsEvent" end
         return false   -- GA 开关关掉后不再吃名字规则, 否则 ReportGA 会被 report/analytic 再次命中
     end
+    if not isExec then return false end
     if not CFG.blockSuspicious then return false end
     if PROTECT[self] then return false end
     local v = verdict[self]
@@ -241,7 +260,11 @@ end
 local checkCallerFn = type(checkcaller) == "function" and checkcaller or nil
 local function fromExecutor()
     if not CFG.onlyExecutor then return true end
-    if not checkCallerFn then return true end   -- 没有 checkcaller 的执行器只能全限
+    if not checkCallerFn then
+        -- v8: 没 checkcaller 无法分辨来源; 旧行为"全限"会把游戏自身调用也压掉(表现时好时坏),
+        -- 现在默认只观察放行; 想恢复旧行为把 noCheckcallerAssumeExec 设为 true
+        return CFG.noCheckcallerAssumeExec == true
+    end
     local ok, v = pcall(checkCallerFn)
     if ok then return v == true end
     return false
@@ -314,6 +337,30 @@ local function stopHub()
     return false
 end
 
+-- v8: 告警只关「危险开关」(主动攻击/瞬移/刷钱), 移动/ESP/辅助类不动, 避免一报警全盘失效
+local DANGER_SWITCHES = {
+    "autoFire", "autoAim", "autoTire", "autoWanted", "autoEvade", "autoFlee",
+    "farm", "autoHack", "crackAll", "steal", "autoATM", "autoCash",
+    "interactAll", "autoInteract",
+}
+local function stopDanger()
+    local h = rawget(_G, "StOrielHub")
+    if not h and type(getgenv) == "function" then
+        pcall(function() h = getgenv().StOrielHub end)
+    end
+    if h and type(h.state) == "table" then
+        local n = 0
+        for _, k in ipairs(DANGER_SWITCHES) do
+            if h.state[k] == true then
+                h.state[k] = false
+                n = n + 1
+            end
+        end
+        return n
+    end
+    return 0
+end
+
 local function alertPattern()
     if alertPat then return alertPat end
     local esc = {}
@@ -352,10 +399,17 @@ local function alert(word, text)
     lastAlertAt = now
     STAT.alerts = STAT.alerts + 1
 
-    quietUntil = math.max(quietUntil, now + (CFG.quietAfterAlert or 0))
-    warn("[Stealth] 触发告警: " .. reason .. " -> 静默 " .. tostring(CFG.quietAfterAlert) .. "s")
-    if CFG.autoStopOnAlert and stopHub() then
-        warn("[Stealth] 已把 Hub 全部开关置 false (界面按钮外观不会同步, 手动重开即可)")
+    local qa = tonumber(CFG.quietAfterAlert) or 0
+    if qa > 0 then
+        quietUntil = math.max(quietUntil, now + qa)
+    end
+    warn("[Stealth] 触发告警: " .. reason ..
+        (qa > 0 and (" -> 静默 " .. qa .. "s") or " -> 不静默(只关危险开关)"))
+    if CFG.autoStopOnAlert then
+        local n = stopDanger()
+        if n > 0 then
+            warn("[Stealth] 已关闭 " .. n .. " 个危险开关 (自动开火/瞬移/刷钱类; 界面按钮外观不同步, 手动重开即可)")
+        end
     end
 end
 
@@ -478,7 +532,7 @@ local function guard(self, method, ...)
         return false
     end
 
-    local block, why = shouldBlock(self)
+    local block, why = shouldBlock(self, isExec)
     if block then
         STAT.blocked = STAT.blocked + 1
         STAT.blockedBy[why] = (STAT.blockedBy[why] or 0) + 1
@@ -511,10 +565,11 @@ local function guard(self, method, ...)
 end
 
 local function wrapper(self, ...)
+    lastCallAt = os.clock()
     if (tpInternal or not alive) and oldNamecall then
         return oldNamecall(self, ...)
     end
-    -- getnamecallmethod 在多层 newcclosure 叠加时可能抛错/返回 nil, 出错就直接放行, 绝不炸调用
+    -- getnamecallmethod 在多层 newcclosure 叠加时可能抛错或返回 nil, 出错就直接放行, 绝不炸调用
     local okM, method = pcall(getnamecallmethod)
     if okM and (method == "FireServer" or method == "InvokeServer") then
         local ok, allow = pcall(guard, self, method, ...)
@@ -529,23 +584,31 @@ local function wrapper(self, ...)
 end
 
 -- ================= 装 hook: raw 元表优先, 失败退 hookmetamethod =================
-
+-- v8: 安装抽成 installRaw, 供 watchdog 在 __namecall 被还原时自动重装
+local installRaw
 do
-    local ok = pcall(function()
-        local mt = getrawmetatable(game)
-        local prev = mt.__namecall
-        if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
-        oldNamecall = prev
-        local fn = wrapper
-        if type(newcclosure) == "function" then
-            local okn, w = pcall(newcclosure, wrapper)
-            if okn and type(w) == "function" then fn = w end
-        end
-        if type(setreadonly) == "function" then setreadonly(mt, false) end
-        mt.__namecall = fn
-        if type(setreadonly) == "function" then setreadonly(mt, true) end
-        hookedNamecall = fn   -- 赋值成功才记, destructive 分支才不会错走
-    end)
+    local fn = wrapper
+    if type(newcclosure) == "function" then
+        local okn, w = pcall(newcclosure, wrapper)
+        if okn and type(w) == "function" then fn = w end
+    end
+
+    installRaw = function()
+        local ok = pcall(function()
+            local mt = getrawmetatable(game)
+            local prev = mt.__namecall
+            if type(prev) ~= "function" then error("__namecall 不是函数, 拒绝安装") end
+            oldNamecall = prev
+            baseNamecall = prev
+            if type(setreadonly) == "function" then setreadonly(mt, false) end
+            mt.__namecall = fn
+            if type(setreadonly) == "function" then setreadonly(mt, true) end
+            hookedNamecall = fn   -- 赋值成功才记, destructive 分支才不会错走
+        end)
+        return ok
+    end
+
+    local ok = installRaw()
     hookOK = ok
     if ok then STAT.hookMode = "raw" end
 
@@ -567,6 +630,30 @@ do
     if not hookOK then warn("[Stealth] __namecall hook 没装上: 吞上报/限频/传送拆段都不会生效, 进游戏再重跑") end
 end
 
+-- v8: hook 自检 —— 仅当 mt.__namecall 被还原成安装前的原函数, 且 watchdogSilence 秒内
+-- wrapper 一次都没被调用(说明链断了)时重装; 别的脚本正常叠加在我们上面时不会乱动
+task.spawn(function()
+    while alive do
+        task.wait(2)
+        if not alive then break end
+        if CFG.hookWatchdog and STAT.hookMode == "raw" and hookedNamecall and baseNamecall then
+            if os.clock() - lastCallAt >= (tonumber(CFG.watchdogSilence) or 15) then
+                local okW, errW = pcall(function()
+                    local mt = getrawmetatable(game)
+                    if mt.__namecall == baseNamecall then
+                        if installRaw() then
+                            STAT.hookReinstalls = (STAT.hookReinstalls or 0) + 1
+                            lastCallAt = os.clock()
+                            print("[Stealth] watchdog: __namecall 被还原, 已自动重装 (#" .. tostring(STAT.hookReinstalls) .. ")")
+                        end
+                    end
+                end)
+                if not okW then warn("[Stealth] watchdog: " .. tostring(errW)) end
+            end
+        end
+    end
+end)
+
 if CFG.downgradeRules then downgradeRules() end
 freezeAntiCheatScripts()
 
@@ -577,9 +664,9 @@ task.spawn(function()
     while alive do
         task.wait(30)
         if not alive then break end
-        local line = string.format("blocked=%d throttled=%d tp=%d chain=%d quiet=%d alerts=%d/%d",
+        local line = string.format("blocked=%d throttled=%d tp=%d chain=%d quiet=%d alerts=%d/%d hook=%s reinst=%d",
             STAT.blocked, STAT.throttled, STAT.tpBlocked, STAT.tpChained, STAT.quietDropped,
-            STAT.alerts, STAT.alertHits)
+            STAT.alerts, STAT.alertHits, STAT.hookMode, STAT.hookReinstalls)
         if line ~= lastLine then
             lastLine = line
             print("[Stealth] " .. line)
@@ -643,7 +730,8 @@ if type(getgenv) == "function" then
         g.StOrielStealth = API
         g.StOrielStealthStatus = function()
             return {
-                hook = STAT.hookMode, blocked = STAT.blocked, throttled = STAT.throttled,
+                hook = STAT.hookMode, hookReinstalls = STAT.hookReinstalls,
+                blocked = STAT.blocked, throttled = STAT.throttled,
                 tpBlocked = STAT.tpBlocked, tpChained = STAT.tpChained,
                 quietDropped = STAT.quietDropped,
                 alerts = STAT.alerts, alertHits = STAT.alertHits, lastAlert = STAT.lastAlert,
@@ -665,7 +753,7 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Stealth] 就绪 v7 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
+print(string.format("[Stealth] 就绪 v8 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
     tostring(hookOK), STAT.hookMode, scanCount, tostring(GA ~= nil),
     CFG.tpChain and "开" or "关", tostring(STAT.rulesTouched), STAT.scriptsOff))
 end)

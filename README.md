@@ -45,7 +45,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 │   ├── wrangler.toml / package.json / test_local.mjs
 ├── secure_dist/                build_secure.py 生成的混淆产物 + manifest.json
 ├── scripts/
-│   ├── StOriel_Stealth.lua     反作弊绕过层 v7
+│   ├── StOriel_Stealth.lua     反作弊绕过层 v8
 │   ├── StOriel_Hub.lua         功能面板 v15（WindUI，xloy付费版）
 │   ├── StOriel_Probe.lua       抓包器 v11（原生 UI + 形状通道）
 │   ├── StOriel_Focus.lua       定向抓包器 v5（只抓还没确认的协议）
@@ -210,12 +210,12 @@ git add . && git commit -m "update scripts" && git push
 | 文件 | 版本 | 备注 |
 |---|---|---|
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
-| `StOriel_Stealth.lua` | v7 | v6 + namecall wrapper 里 `getnamecallmethod()` 改 pcall 保护，多层 hook 叠加/手机执行器上抛错时直接放行原调用 |
+| `StOriel_Stealth.lua` | v8 | 稳化：名字可疑拦截只对执行器线程生效（游戏自身 remote 不再被误吞）；告警不再静默丢包/不再全关开关，只关危险项；无 checkcaller 执行器改为只观察；起手类限频放宽；hook watchdog 被还原时自动重装 |
 | `StOriel_Hub.lua` | v15 | v14 + namecall wrapper 的 `getnamecallmethod()` 加 pcall 保护，修复多脚本 hook 叠加时 PlayerFunc 调用报错（破解电路等交互按钮失效） |
 | `StOriel_Focus.lua` | v5 | FOCUS 只留未确认项（wantedPointsReason / takeDamage / hideCharacterLocation / handcuff / hackingMinigame）+ ChangeMoney + 新 verb/remote；新增已抓 verb 进排除表；其余同 v4 |
 | `StOriel_Probe.lua` | v11 | 与 v10 相同 + 把 21:39~21:54 新抓到的 platform/focusCamera/stopRefuel/getTrackedPrompts/firstTimeSpawn/stopRespawnCharacter/sit/refuel 加入排除表 |
 | `StOriel_Target.lua` | v2 | v1 + namecall wrapper 全程 pcall 保护（去重/序列化抛错不再冒到游戏）、`getnamecallmethod` 失败直接放行；其余同 v1 |
-| `StOriel_AllInOne.lua` | v4 | Stealth v7 + Hub v15 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
+| `StOriel_AllInOne.lua` | v5 | Stealth v8 + Hub v15 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
 
 ## 许可
 
