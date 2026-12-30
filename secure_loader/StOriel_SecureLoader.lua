@@ -1,5 +1,5 @@
 --[[
-    xloy付费版 SecureLoader v1 · 圣奥里 (StOriel) 授权加载器 (卡密 + 设备绑定 + 服务端下发保护脚本)
+    xloy付费版 SecureLoader v4 · 圣奥里 (StOriel) 授权加载器 (卡密 + 设备绑定 + 服务端下发保护脚本)
     配套: worker/worker.js (Cloudflare Worker) + tools/build_secure.py (混淆打包)
 
     流程: 输入卡密 → POST/GET /login 校验(绑定首次设备) → 拿短期 token →
@@ -297,10 +297,10 @@ local Window = WindUI:CreateWindow({
     Author = "xloy",
     Icon = "solar:shield-bold",
     Folder = "xloySecure",
-    Size = UDim2.fromOffset(500, 430),
+    Size = UDim2.fromOffset(460, 390),
     Theme = "Dark",
     ToggleKey = Enum.KeyCode.RightShift,
-    Topbar = { Height = 40, ButtonsType = "Mac" },
+    Topbar = { Height = 40, ButtonsType = "Default" },   -- v2: 图标键, 右上角三个自定义键
     OpenButton = {
         Title = "xloy付费版",
         Enabled = true,
@@ -312,8 +312,22 @@ local Window = WindUI:CreateWindow({
         Color = ColorSequence.new(Color3.fromRGB(90, 200, 255)),
     },
 })
-if UIS.TouchEnabled then
-    pcall(function() Window:SetUIScale(0.82) end)
+-- v4: 界面缩放按设备屏幕自动适配 (手机/平板/PC 自适应; 旋转屏幕重算)
+do
+    local function autoScale()
+        local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+        local sc = math.min(vp.X * 0.62 / 460, vp.Y * 0.78 / 390)
+        return math.clamp(sc, 0.45, 0.95)
+    end
+    pcall(function() Window:SetUIScale(autoScale()) end)
+    pcall(function()
+        local cam = workspace.CurrentCamera
+        if cam then
+            cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+                pcall(function() Window:SetUIScale(autoScale()) end)
+            end)
+        end
+    end)
 end
 
 local busy, destroyed = false, false
@@ -366,6 +380,72 @@ local function toast(title, text)
     toastAt = now
     pcall(function()
         StarterGui:SetCore("SendNotification", { Title = tostring(title), Text = tostring(text), Duration = 3 })
+    end)
+end
+
+-- ================= 右上角三键 (v3): 保留 WindUI 自带的 − / □ / ×, 只接管 □ 和 × 的点击 =================
+do
+    pcall(function() Window.IsPC = false end)
+    local nativeBtn = {}
+    pcall(function()
+        for _, x in pairs(Window.TopBarButtons or {}) do
+            if x and x.Object and (x.Name == "Close" or x.Name == "Minimize" or x.Name == "Fullscreen") then
+                nativeBtn[x.Name] = x.Object
+            end
+        end
+    end)
+    local function cover(obj, fn)
+        if not obj then return end
+        pcall(function()
+            local old = obj:FindFirstChild("XloyHit")
+            if old then old:Destroy() end
+            local hit = Instance.new("TextButton")
+            hit.Name = "XloyHit"
+            hit.BackgroundTransparency = 1
+            hit.Text = ""
+            hit.AutoButtonColor = false
+            hit.Size = UDim2.new(1, 0, 1, 0)
+            hit.Position = UDim2.new(0, 0, 0, 0)
+            hit.ZIndex = 100000
+            hit.Active = true
+            hit.Parent = obj
+            hit.MouseButton1Click:Connect(function()
+                local okC, errC = pcall(fn)
+                if not okC then warn("[xloy] topbar: " .. tostring(errC)) end
+            end)
+        end)
+    end
+
+    -- □ : 横向 / 还原
+    local wide = false
+    local NORMAL_SIZE = UDim2.fromOffset(460, 390)
+    cover(nativeBtn["Fullscreen"], function()
+        wide = not wide
+        if wide then
+            local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+            local w = math.clamp(math.floor(vp.X - 60), 700, 920)
+            Window:SetSize(UDim2.fromOffset(w, 300))
+        else
+            Window:SetSize(NORMAL_SIZE)
+        end
+        if type(Window.SetToTheCenter) == "function" then Window:SetToTheCenter() end
+    end)
+
+    -- × : 关闭脚本 (卸载 Stealth + Hub 并退出加载器)
+    cover(nativeBtn["Close"], function()
+        if busy or destroyed then return end
+        busy = true
+        task.spawn(function()
+            local ok, n = pcall(unloadAll)
+            if not ok then n = 0 end
+            AUTH.token, AUTH.exp, AUTH.plan = nil, 0, ""
+            print("[xloy付费版] 已关闭脚本, 卸载 " .. tostring(n) .. " 个, 退出加载器")
+            pcall(function() notify("脚本已关闭", "已卸载 " .. tostring(n) .. " 个脚本并退出 xloy") end)
+            pcall(function() toast("xloy 已关闭", "已卸载 " .. tostring(n) .. " 个脚本") end)
+            task.wait(0.45)
+            busy = false
+            pcall(function() API.destroy() end)
+        end)
     end)
 end
 

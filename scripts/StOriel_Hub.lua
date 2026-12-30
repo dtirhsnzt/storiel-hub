@@ -1,5 +1,5 @@
 --[[
-    StOriel Hub v15 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v18 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -27,6 +27,19 @@
              focusCamera 按钮
     v15 修复: namecall wrapper 的 getnamecallmethod() 加 pcall 保护 —— 多脚本 hook 叠加时
              它抛错/返回 nil 不再让 PlayerFunc 的 InvokeServer 报错(破解电路等交互按钮失效的问题)
+    v16 UI: 标题栏右上角三键(仿 WindUI 原生图标键, ButtonsType=Default):
+             −  缩放胶囊  -> Window:Close() 收起窗口, 手机/PC 都显示 OpenButton 胶囊, 点胶囊恢复
+             □  横向切换  -> 默认 580x460 ↔ 宽扁横屏(屏宽-60, 700~980) x 300, 再点还原并居中
+             ×  关闭脚本  -> 卸载 Hub/Stealth; 若由 SecureLoader 加载则连加载器一起卸载并退出
+             原来 WindUI 自带 Close/Minimize/Fullscreen 三键已隐藏(其 x 只关窗口不卸载脚本)
+    v17 UI: 整体缩小 —— 窗口 580x460 -> 560x430, 触屏缩放 0.82 -> 0.70 (PC 0.85);
+             新增 配置 → 界面缩放 滑块 (50%~100%, 5% 步进, 存进 S.uiScale 随配置持久化)
+    v18 UI: 不再隐藏 WindUI 自带三键 (− / □ / ×), 改为在原生按钮上盖透明层接管点击:
+             − 保持原生 (Window:Close 收起为胶囊, IsPC=false 让 PC 也显示胶囊)
+             □ 改横向/还原 (接管 Fullscreen, 不再全屏)
+             × 改关闭脚本 (接管 Close, 不再弹确认框只关窗口 -> 卸载 Hub+Stealth+加载器)
+             界面缩放默认改为 自动适配设备屏幕 (autoUi=true, 按 ViewportSize 算 0.45~0.95, 旋转屏幕自动重算);
+             配置页「自动适配屏幕」开关 + 手动滑块(50~100, 拖动自动关自动)
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -124,6 +137,8 @@ local S = {
     -- 显示
     playerESP    = false,
     showHud      = true,
+    uiScale      = 0.70,  -- v17: 手动档界面缩放 (0.50~1.00), 配置页可调
+    autoUi       = true,  -- v18: 按设备屏幕自动适配缩放 (默认开, 关掉才用 uiScale)
     -- 监控
     consoleLog   = false,
     -- 扩展
@@ -2094,10 +2109,10 @@ Window = WindUI:CreateWindow({
     Author = "StOriel",
     Icon = "solar:shield-bold",
     Folder = "StOrielHub",
-    Size = UDim2.fromOffset(580, 460),
+    Size = UDim2.fromOffset(560, 430),
     Theme = "Dark",
     ToggleKey = Enum.KeyCode.RightShift,
-    Topbar = { Height = 44, ButtonsType = "Mac" },
+    Topbar = { Height = 44, ButtonsType = "Default" },   -- v16: Default 图标键(方形, 手机也能看见符号)
     -- 手机端: 悬浮按钮开窗 (手机没有 RightShift)
     OpenButton = {
         Title = "xloy付费版",
@@ -2111,12 +2126,119 @@ Window = WindUI:CreateWindow({
     },
 })
 
--- 手机屏小, 整体缩放; 不支持的版本自动跳过
-if UIS.TouchEnabled then
-    pcall(function() Window:SetUIScale(0.82) end)
+-- v18: 界面缩放 —— 默认按设备屏幕自动适配 (autoUi=true); 关掉后用手动值 S.uiScale (0.50~1.00)
+local function autoUiScaleValue()
+    local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+    local sc = math.min(vp.X * 0.62 / 560, vp.Y * 0.78 / 430)
+    return math.clamp(sc, 0.45, 0.95)
 end
 
-Window:Tag({ Title = "v15", Color = "ElementBackground" })
+local function applyUiScale()
+    local sc = S.autoUi and autoUiScaleValue() or (tonumber(S.uiScale) or 0.70)
+    pcall(function() Window:SetUIScale(sc) end)
+    return sc
+end
+
+applyUiScale()
+
+-- 自动适配开着时: 屏幕旋转 / 分辨率变化 / 换相机 → 重新算缩放
+do
+    local function bindViewport()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local c = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            if S.autoUi then pcall(applyUiScale) end
+        end)
+        hubConns[#hubConns + 1] = c
+    end
+    pcall(bindViewport)
+    pcall(function()
+        hubConns[#hubConns + 1] = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindViewport)
+    end)
+end
+
+
+-- ================= 右上角三键 (v18): 保留 WindUI 自带的 − / □ / ×, 只接管 □ 和 × 的点击 =================
+-- − (Minimize): 原生行为就是 Window:Close() 收起窗口; IsPC=false 后 PC/手机都显示胶囊, 点胶囊恢复
+-- □ (Fullscreen): 原生是全屏 -> 改成"横向/还原" (560x430 ↔ 屏宽-60, 700~980 x 300)
+-- × (Close): 原生弹出确认框只关窗口 -> 改成"关闭脚本" (卸载 Hub/Stealth, 有加载器连加载器一起退出)
+do
+    -- PC 上也显示 OpenButton 胶囊 (原本只在触屏端收起后显示)
+    pcall(function() Window.IsPC = false end)
+
+    local nativeBtn = {}
+    pcall(function()
+        for _, x in pairs(Window.TopBarButtons or {}) do
+            if x and x.Object and (x.Name == "Close" or x.Name == "Minimize" or x.Name == "Fullscreen") then
+                nativeBtn[x.Name] = x.Object
+            end
+        end
+    end)
+
+    -- 在原生键上盖一层透明按钮接管点击 (原生回调不再触发; 不删不藏原按钮)
+    local function cover(obj, fn)
+        if not obj then return end
+        pcall(function()
+            local old = obj:FindFirstChild("XloyHit")
+            if old then old:Destroy() end
+            local hit = Instance.new("TextButton")
+            hit.Name = "XloyHit"
+            hit.BackgroundTransparency = 1
+            hit.Text = ""
+            hit.AutoButtonColor = false
+            hit.Size = UDim2.new(1, 0, 1, 0)
+            hit.Position = UDim2.new(0, 0, 0, 0)
+            hit.ZIndex = 100000
+            hit.Active = true
+            hit.Parent = obj
+            hit.MouseButton1Click:Connect(function()
+                local okC, errC = pcall(fn)
+                if not okC then warn("[xloy] topbar: " .. tostring(errC)) end
+            end)
+        end)
+    end
+
+    -- □ : 横向 / 还原
+    local wide = false
+    local NORMAL_SIZE = UDim2.fromOffset(560, 430)
+    cover(nativeBtn["Fullscreen"], function()
+        wide = not wide
+        if wide then
+            local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+            local w = math.clamp(math.floor(vp.X - 60), 700, 980)
+            Window:SetSize(UDim2.fromOffset(w, 300))
+        else
+            Window:SetSize(NORMAL_SIZE)
+        end
+        if type(Window.SetToTheCenter) == "function" then Window:SetToTheCenter() end
+    end)
+
+    -- × : 关闭脚本
+    cover(nativeBtn["Close"], function()
+        task.spawn(function()
+            local g = _G
+            if type(getgenv) == "function" then
+                local okE, env = pcall(getgenv)
+                if okE and type(env) == "table" then g = env end
+            end
+            local loader = rawget(_G, "StOrielSecureLoader") or rawget(_G, "xloySecureLoader")
+                or rawget(g, "StOrielSecureLoader") or rawget(g, "xloySecureLoader")
+            if type(loader) == "table" and type(loader.unloadAll) == "function" then
+                pcall(loader.unloadAll)
+                pcall(function()
+                    if type(loader.destroy) == "function" then loader.destroy() end
+                end)
+                return
+            end
+            for _, tag in ipairs({ "StOrielHub", "StOrielStealth" }) do
+                local api = rawget(_G, tag) or rawget(g, tag)
+                if type(api) == "table" and type(api.destroy) == "function" then pcall(api.destroy) end
+            end
+        end)
+    end)
+end
+
+Window:Tag({ Title = "v18", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -2798,6 +2920,37 @@ secManual:Button({
 
 -- ---------- 配置 ----------
 local tabCfg = Window:Tab({ Title = "配置", Icon = "sliders-horizontal" })
+local secUi = tabCfg:Section({ Title = "界面", Box = true, BoxBorder = true, Opened = true })
+local autoUiToggle
+autoUiToggle = secUi:Toggle({
+    Title = "自动适配屏幕",
+    Desc = "按设备分辨率自动计算缩放 (手机/平板/PC 自动适配, 旋转屏幕会重算); 关掉后用下面滑块手动调",
+    Value = S.autoUi,
+    Callback = function(v)
+        S.autoUi = v
+        applyUiScale()
+        saveCfg()
+    end,
+})
+secUi:Slider({
+    Title = "界面缩放 (%)",
+    Desc = "手动档 (拖动会自动关掉「自动适配屏幕」), 默认 70, 范围 50~100",
+    Value = { Min = 50, Max = 100, Default = math.floor((tonumber(S.uiScale) or 0.70) * 100 + 0.5) },
+    Step = 5,
+    Callback = function(v)
+        S.uiScale = v / 100
+        if S.autoUi then
+            S.autoUi = false
+            pcall(function()
+                if type(autoUiToggle) == "table" and type(autoUiToggle.Set) == "function" then
+                    autoUiToggle:Set(false)
+                end
+            end)
+        end
+        applyUiScale()
+        saveCfg()
+    end,
+})
 local secPre = tabCfg:Section({ Title = "一键预设", Box = true, BoxBorder = true, Opened = true })
 secPre:Button({
     Title = "刷钱预设", Icon = "coins",
@@ -2881,7 +3034,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy付费版 v15",
+    Title = "xloy付费版 v18",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -2964,4 +3117,4 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v15, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v18, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))

@@ -5,6 +5,8 @@
 Roblox 游戏「圣奥里 / StOriel」（PlaceId `104841616983113`）的三件套 + 加载器。
 协议来自 12-22 ~ 12-26 的抓包整理；未在抓包里验证过的参数在脚本注释和界面里标了「实验」。
 
+**界面（v18）**：WindUI 原生标题栏三键保留不隐藏 —— `−` 缩放胶囊（原生收起，手机/PC 都显示 xloy 悬浮胶囊，点胶囊恢复）、`□` 横向/还原（接管原生 Fullscreen：宽扁横屏 ↔ 默认 560×430）、`×` 关闭脚本（接管原生 Close：卸载 Stealth+Hub，加载器加载时连加载器一起退出）。界面缩放默认**自动适配设备屏幕**（按 ViewportSize 算 0.45~0.95，旋转屏幕自动重算），「配置 → 界面」可关自动改手动滑块（50~100）。
+
 **最快上手**（执行器里直接粘这一行，加载器已内置本仓库 `github = "dtirhsnzt/storiel-hub"`）：
 
 ```lua
@@ -38,7 +40,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ├── loader/
 │   └── StOriel_Loader.lua      xloy Loader v4（WindUI 窗口，标题 xloy）
 ├── secure_loader/
-│   └── StOriel_SecureLoader.lua  xloy 授权加载器 v1（卡密 + 设备绑定 + Worker 下发混淆脚本）
+│   └── StOriel_SecureLoader.lua  xloy 授权加载器 v4（卡密 + 设备绑定 + Worker 下发混淆脚本）
 ├── worker/
 │   ├── worker.js               Cloudflare Worker（/login /script /admin/*）
 │   ├── bundle.js               自动生成的混淆脚本包（build_secure.py）
@@ -46,7 +48,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ├── secure_dist/                build_secure.py 生成的混淆产物 + manifest.json
 ├── scripts/
 │   ├── StOriel_Stealth.lua     反作弊绕过层 v8
-│   ├── StOriel_Hub.lua         功能面板 v15（WindUI，xloy付费版）
+│   ├── StOriel_Hub.lua         功能面板 v18（WindUI，xloy付费版）
 │   ├── StOriel_Probe.lua       抓包器 v11（原生 UI + 形状通道）
 │   ├── StOriel_Focus.lua       定向抓包器 v5（只抓还没确认的协议）
 │   └── StOriel_Target.lua      8 项专项抓包器 v3（出站+入站+返回, 抓 8 组未确认协议）
@@ -211,11 +213,11 @@ git add . && git commit -m "update scripts" && git push
 |---|---|---|
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
 | `StOriel_Stealth.lua` | v8 | 稳化：名字可疑拦截只对执行器线程生效（游戏自身 remote 不再被误吞）；告警不再静默丢包/不再全关开关，只关危险项；无 checkcaller 执行器改为只观察；起手类限频放宽；hook watchdog 被还原时自动重装 |
-| `StOriel_Hub.lua` | v15 | v14 + namecall wrapper 的 `getnamecallmethod()` 加 pcall 保护，修复多脚本 hook 叠加时 PlayerFunc 调用报错（破解电路等交互按钮失效） |
+| `StOriel_Hub.lua` | v18 | v17 + 不隐藏 WindUI 原生三键（透明层接管 □=横向/还原、×=关闭脚本，− 保留原生胶囊），界面缩放默认自动适配设备屏幕（autoUi，ViewportSize 计算 0.45~0.95，旋转重算），配置页「自动适配屏幕」开关 + 手动滑块；窗口 560×430 |
 | `StOriel_Focus.lua` | v5 | FOCUS 只留未确认项（wantedPointsReason / takeDamage / hideCharacterLocation / handcuff / hackingMinigame）+ ChangeMoney + 新 verb/remote；新增已抓 verb 进排除表；其余同 v4 |
 | `StOriel_Probe.lua` | v11 | 与 v10 相同 + 把 21:39~21:54 新抓到的 platform/focusCamera/stopRefuel/getTrackedPrompts/firstTimeSpawn/stopRespawnCharacter/sit/refuel 加入排除表 |
 | `StOriel_Target.lua` | v3 | v2 + 防漏抓：按 remote 实例名匹配（修 ChangeMoney label bug）、入站挂全部 RemoteEvent/UnreliableEvent、verb 藏 table/移位也认（ALL_VERBS）、运行期新增 remote 自动纳入、错误不再停止抓包、去重上限放宽到 24/500、长 payload 不截断、RET 带 verb、启动清空旧日志 |
-| `StOriel_AllInOne.lua` | v5 | Stealth v8 + Hub v15 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
+| `StOriel_AllInOne.lua` | v8 | Stealth v8 + Hub v18 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
 
 ## 许可
 

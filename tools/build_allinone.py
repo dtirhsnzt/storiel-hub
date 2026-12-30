@@ -23,9 +23,21 @@ PARTS = [
     ("StOriel_Hub.lua",     "StOrielHub"),
 ]
 
+import re
+
+def _ver(fname, label):
+    """从脚本头部注释里取版本串, 取不到就返回空 (header 不写死版本, 防止再过期)"""
+    try:
+        with open(os.path.join(SRC_DIR, fname), encoding="utf-8") as f:
+            head = "".join(f.readline() for _ in range(6))
+        m = re.search(label + r"\s+(v\d+)", head)
+        return (label + " " + m.group(1)) if m else label
+    except Exception:
+        return label
+
 HEADER = """--[[
-    xloy AllInOne v3 · 圣奥里 (StOriel) 主脚本合并版 (单次粘贴 / 单次 loadstring)
-    内置顺序: Stealth v6 (反作弊绕过) → Hub v8 (功能面板); 抓包器 Probe/Focus 单独使用
+    xloy AllInOne v8 · 圣奥里 (StOriel) 主脚本合并版 (单次粘贴 / 单次 loadstring)
+    内置顺序: {stealth_ver} (反作弊绕过) → {hub_ver} (功能面板); 抓包器 Probe/Focus 单独使用
     用法: 整段粘贴执行; 或 loadstring(game:HttpGet(".../dist/StOriel_AllInOne.lua"))()
     两段各自 pcall 包裹: 一段报错不拖死另一段, 重跑先按栈顶到底卸旧实例, 不叠 hook
     结束提示: "[AllInOne] 脚本加载成功" 或 "[AllInOne] 脚本加载失败 | Stealth=.. Hub=.."
@@ -33,7 +45,7 @@ HEADER = """--[[
     抓包器: scripts/StOriel_Probe.lua、scripts/StOriel_Focus.lua 单独执行, 不包含在本文件内
     本文件由 tools/build_allinone.py 自动生成, 改代码请改 scripts/ 下对应文件后重新生成
 ]]
-"""
+""".replace("{stealth_ver}", _ver("StOriel_Stealth.lua", "Stealth")).replace("{hub_ver}", _ver("StOriel_Hub.lua", "Hub"))
 
 PRELUDE = """
 local function __upG()
