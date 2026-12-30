@@ -33,6 +33,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 
 输出 `抓包数据/StOriel_target.log`，同时抓出站、入站和 InvokeServer 返回值。
 
+**怕漏协议**时用全量抓包器 CatchAll v2（没抓过的碰到什么抓什么：所有 remote 出站 + 返回值 + 所有入站；**默认自动跳过已抓过的**——复用 Probe 的 KNOWN_VERBS 名单 + AccessData + 噪声 remote，面板「跳已抓」可关掉变成全抓；不去重，单卷超 4MB 自动分卷；另写 `抓包数据/StOriel_all_verbs.txt` 汇总）：
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_CatchAll.lua"))()
+```
+
 ## 文件结构
 
 ```
@@ -49,9 +55,10 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ├── scripts/
 │   ├── StOriel_Stealth.lua     反作弊绕过层 v8
 │   ├── StOriel_Hub.lua         功能面板 v18（WindUI，xloy付费版）
-│   ├── StOriel_Probe.lua       抓包器 v11（原生 UI + 形状通道）
-│   ├── StOriel_Focus.lua       定向抓包器 v5（只抓还没确认的协议）
-│   └── StOriel_Target.lua      8 项专项抓包器 v3（出站+入站+返回, 抓 8 组未确认协议）
+│   ├── StOriel_Probe.lua       抓包器 v12（原生 UI + 形状通道）
+│   ├── StOriel_Focus.lua       定向抓包器 v6（只抓还没确认的协议）
+│   ├── StOriel_Target.lua      8 项专项抓包器 v3（出站+入站+返回, 抓 8 组未确认协议）
+│   └── StOriel_CatchAll.lua    全量抓包器 v2（只抓没抓过的, 自动跳过已抓名单, 自动分卷 + verb 汇总）
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
 ├── tools/
@@ -214,9 +221,10 @@ git add . && git commit -m "update scripts" && git push
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
 | `StOriel_Stealth.lua` | v8 | 稳化：名字可疑拦截只对执行器线程生效（游戏自身 remote 不再被误吞）；告警不再静默丢包/不再全关开关，只关危险项；无 checkcaller 执行器改为只观察；起手类限频放宽；hook watchdog 被还原时自动重装 |
 | `StOriel_Hub.lua` | v18 | v17 + 不隐藏 WindUI 原生三键（透明层接管 □=横向/还原、×=关闭脚本，− 保留原生胶囊），界面缩放默认自动适配设备屏幕（autoUi，ViewportSize 计算 0.45~0.95，旋转重算），配置页「自动适配屏幕」开关 + 手动滑块；窗口 560×430 |
-| `StOriel_Focus.lua` | v5 | FOCUS 只留未确认项（wantedPointsReason / takeDamage / hideCharacterLocation / handcuff / hackingMinigame）+ ChangeMoney + 新 verb/remote；新增已抓 verb 进排除表；其余同 v4 |
-| `StOriel_Probe.lua` | v11 | 与 v10 相同 + 把 21:39~21:54 新抓到的 platform/focusCamera/stopRefuel/getTrackedPrompts/firstTimeSpawn/stopRespawnCharacter/sit/refuel 加入排除表 |
+| `StOriel_Focus.lua` | v6 | v5 + wrapper 里 `getnamecallmethod()` 加 pcall 保护、去掉「错误 100 次后停止抓包」的门控；其余同 v5 |
+| `StOriel_Probe.lua` | v12 | v11 + wrapper 里 `getnamecallmethod()` 加 pcall 保护、去掉「错误 100 次后停止抓包」的门控 |
 | `StOriel_Target.lua` | v3 | v2 + 防漏抓：按 remote 实例名匹配（修 ChangeMoney label bug）、入站挂全部 RemoteEvent/UnreliableEvent、verb 藏 table/移位也认（ALL_VERBS）、运行期新增 remote 自动纳入、错误不再停止抓包、去重上限放宽到 24/500、长 payload 不截断、RET 带 verb、启动清空旧日志 |
+| `StOriel_CatchAll.lua` | v2 | 全量抓包 + **自动跳过已抓过的**：默认用 KNOWN_VERBS（Probe 实测名单 100+ verb）/ AccessData / 噪声 remote 过滤，名单外的新 verb、新 remote 全抓且不去重；面板「跳已抓:开/关」可切换成全抓；4MB 分卷 + `_verbs.txt` 汇总；队列上限 4000 行超了丢最旧并计数；自带 Stealth |
 | `StOriel_AllInOne.lua` | v8 | Stealth v8 + Hub v18 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
 
 ## 许可

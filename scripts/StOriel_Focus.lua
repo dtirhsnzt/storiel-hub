@@ -1,5 +1,5 @@
 --[[
-    StOriel Focus v5 · 圣奥里 (StOriel) 定向抓包器（只抓新功能还缺的协议，自带反作弊绕过，自动排除旧数据）
+    StOriel Focus v6 · 圣奥里 (StOriel) 定向抓包器（只抓新功能还缺的协议，自带反作弊绕过，自动排除旧数据）
     已抓过的 verb 不再记录；只记三类:
       1) ChangeMoney 整条 remote 的所有调用            (商店 / 买卖: 至今 0 条调用)
       2) FOCUS 表内的 verb 全参数样本                  (v7 新功能用到的已知 verb:
@@ -464,19 +464,20 @@ do
             if oldNamecall then return oldNamecall(self, ...) end
             return nil
         end
-        local method = getnamecallmethod()
+        local okM, method = pcall(getnamecallmethod)
+        if not okM then method = nil end
         if (method == "FireServer" or method == "InvokeServer") and targets[self] then
             local label = targets[self]
             local args = table.pack(...)
             local kind = decide(label, args[1])
             if kind and ST.rec then
                 local key = label .. ":" .. method .. ":" .. tostring(args[1])
-                if not dup(key) and not sigDup(key, args) and hookErrs < 100 then
+                if not dup(key) and not sigDup(key, args) then
                     local okA = pcall(addLine, kind, "OUT", label, method, args)
                     if not okA then hookErrs = hookErrs + 1 end
                     if method == "InvokeServer" then
                         local rets = table.pack(oldNamecall(self, ...))
-                        if ST.fileOn and hookErrs < 100 then
+                        if ST.fileOn then
                             local okR = pcall(function()
                                 local retLine = string.format("[%s] [%s] RET %s:%s(%s) -> (%s)",
                                     os.date("%H:%M:%S"), kind, label, method,
@@ -1000,6 +1001,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Focus] 就绪 v5(自动排除旧数据/重复形状), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
+print(string.format("[Focus] 就绪 v6(自动排除旧数据/重复形状), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
     tostring(hookOK), #evList,
     tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))), tostring(__stealthState)))

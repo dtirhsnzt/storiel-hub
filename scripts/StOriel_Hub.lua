@@ -2942,8 +2942,12 @@ secUi:Slider({
         if S.autoUi then
             S.autoUi = false
             pcall(function()
-                if type(autoUiToggle) == "table" and type(autoUiToggle.Set) == "function" then
-                    autoUiToggle:Set(false)
+                if type(autoUiToggle) == "table" then
+                    if type(autoUiToggle.Set) == "function" then
+                        autoUiToggle:Set(false)
+                    elseif type(autoUiToggle.SetValue) == "function" then
+                        autoUiToggle:SetValue(false)
+                    end
                 end
             end)
         end

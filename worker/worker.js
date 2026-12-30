@@ -117,6 +117,28 @@ function nowSec() {
   return Math.floor(Date.now() / 1000);
 }
 
+// 简易失败限流 (单 isolate 内存): 同 IP 5 分钟内失败太多次就暂时拒绝, 防暴力试卡密/管理密码
+const FAILS = new Map();
+const FAIL_WINDOW = 300;
+function clientIp(request) {
+  return request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "local";
+}
+function failBlocked(ip, limit) {
+  const e = FAILS.get(ip);
+  if (!e) return false;
+  if (e.reset <= nowSec()) { FAILS.delete(ip); return false; }
+  return e.n >= limit;
+}
+function noteFail(ip) {
+  if (FAILS.size > 2000) FAILS.clear();
+  const now = nowSec();
+  let e = FAILS.get(ip);
+  if (!e || e.reset <= now) e = { n: 0, reset: now + FAIL_WINDOW };
+  e.n += 1;
+  FAILS.set(ip, e);
+}
+function clearFail(ip) { FAILS.delete(ip); }
+
 function isAdmin(request, env) {
   const got = request.headers.get("x-admin-secret") || "";
   const want = env.ADMIN_SECRET || "";
@@ -185,17 +207,19 @@ async function verifyToken(env, token) {
 // ---------- client endpoints ----------
 
 async function handleLogin(request, env) {
+  const ip = clientIp(request);
+  if (failBlocked(ip, 25)) return json({ ok: false, error: "尝试过于频繁, 请 5 分钟后再试" });
   const p = await getParams(request);
   const key = normKey(p.key);
-  if (!KEY_RE.test(key)) return json({ ok: false, error: "卡密格式不正确" });
-  if (!p.hwid || String(p.hwid).length < 4) return json({ ok: false, error: "缺少设备标识" });
+  if (!KEY_RE.test(key)) { noteFail(ip); return json({ ok: false, error: "卡密格式不正确" }); }
+  if (!p.hwid || String(p.hwid).length < 4) { noteFail(ip); return json({ ok: false, error: "缺少设备标识" }); }
   if (!env.TOKEN_SECRET || !env.LIC_KV) return json({ ok: false, error: "服务端未完成配置(KV/TOKEN_SECRET)" });
 
   const keyHash = await sha256hex(key);
   const rec = await readLic(env, keyHash);
   const now = nowSec();
   const err = licError(rec, now);
-  if (err) return json({ ok: false, error: err });
+  if (err) { noteFail(ip); return json({ ok: false, error: err }); }
 
   const hwidHash = (await sha256hex(String(p.hwid).slice(0, 256))).slice(0, 32);
   if (!rec.hwid) {
@@ -203,10 +227,12 @@ async function handleLogin(request, env) {
     rec.boundAt = now;
     await putLic(env, keyHash, rec);
   } else if (rec.hwid !== hwidHash) {
+    noteFail(ip);
     return json({ ok: false, error: "设备不匹配(换设备请联系管理员重置)" });
   }
 
   const t = await issueToken(env, keyHash, hwidHash, rec);
+  clearFail(ip);
   return json({ ok: true, token: t.token, exp: t.exp, plan: rec.plan || "pro" });
 }
 
@@ -250,7 +276,13 @@ function randomKey() {
 }
 
 async function handleAdmin(request, env, path) {
-  if (!isAdmin(request, env)) return json({ ok: false, error: "无管理权限" }, 401);
+  const ip = clientIp(request);
+  if (failBlocked(ip, 20)) return json({ ok: false, error: "尝试过于频繁, 请 5 分钟后再试" }, 429);
+  if (!isAdmin(request, env)) {
+    noteFail(ip);
+    return json({ ok: false, error: "无管理权限" }, 401);
+  }
+  clearFail(ip);
   if (!env.LIC_KV) return json({ ok: false, error: "未绑定 LIC_KV" }, 500);
 
   if (path === "/admin/genkey") {
@@ -381,7 +413,9 @@ export default {
       if (path.startsWith("/admin/")) return await handleAdmin(request, env, path);
       return json({ ok: false, error: "not found" }, 404);
     } catch (e) {
-      return json({ ok: false, error: "服务端异常: " + String((e && e.message) || e) }, 500);
+      // 不把内部异常细节回给客户端 (只写日志)
+      try { console.error("[xloy-license] error:", e && (e.stack || e.message || e)); } catch {}
+      return json({ ok: false, error: "服务端异常, 请稍后重试" }, 500);
     }
   },
 };

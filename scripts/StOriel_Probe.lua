@@ -1,5 +1,5 @@
 --[[
-    StOriel Probe v11 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 自带反作弊绕过 · 自动排除旧数据
+    StOriel Probe v12 · 圣奥里 (StOriel) 抓包器 · 原生 UI (不依赖任何 UI 库) · 自带反作弊绕过 · 自动排除旧数据
     胶囊: 拖动移位; 单击 展开/收起 面板(带缩放动画); 面板右下角 ◢ 拖拽改大小
     抓取: ReplicatedStorage 下所有 RemoteEvent / RemoteFunction / UnreliableRemoteEvent
           出站(FireServer/InvokeServer) + 返回(InvokeServer -> RET) + 入站(OnClientEvent)
@@ -540,12 +540,13 @@ do
             if oldNamecall then return oldNamecall(self, ...) end
             return nil
         end
-        local method = getnamecallmethod()
+        local okM, method = pcall(getnamecallmethod)
+        if not okM then method = nil end
         if (method == "FireServer" or method == "InvokeServer") and targets[self] then
             local label = targets[self]
             local args = table.pack(...)
             local took = false
-            if hookErrs < 100 then
+            do
                 -- addEntry 内部决定: 已知/重复丢掉, 其余先写文件再上屏
                 local okc, res = pcall(addEntry, "OUT", label, method, args)
                 if okc then
@@ -557,7 +558,7 @@ do
             if method == "InvokeServer" then
                 -- 顺手把服务端返回值记下来
                 local rets = table.pack(oldNamecall(self, ...))
-                if hookErrs < 100 then
+                do
                     local okr = pcall(function()
                         local retLine = string.format("[%s] RET %s:%s -> (%s)",
                             os.date("%H:%M:%S"), label, method, joinArgs(rets))
@@ -571,7 +572,7 @@ do
                     if not okr then hookErrs = hookErrs + 1 end
                 end
                 -- 已知 verb 被排除时, 返回值形状变了也要留痕
-                if not took and ST.rec and ST.fileOn and hookErrs < 100 then
+                if not took and ST.rec and ST.fileOn then
                     local okS = pcall(emitShape, "RET", label, method, args[1], rets)
                     if not okS then hookErrs = hookErrs + 1 end
                 end
@@ -1180,6 +1181,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print("[Probe] 就绪 v11(含形状通道 + 自动 Stealth + 旧数据排除), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) .. 
+print("[Probe] 就绪 v12(含形状通道 + 自动 Stealth + 旧数据排除), hook=" .. tostring(hookOK) .. ", remote=" .. tostring(#evList) .. 
     ", 文件=" .. tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))) ..
     ", 反作弊绕过=" .. tostring(__stealthState))

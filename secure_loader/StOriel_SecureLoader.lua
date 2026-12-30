@@ -300,7 +300,7 @@ local Window = WindUI:CreateWindow({
     Size = UDim2.fromOffset(460, 390),
     Theme = "Dark",
     ToggleKey = Enum.KeyCode.RightShift,
-    Topbar = { Height = 40, ButtonsType = "Default" },   -- v2: 图标键, 右上角三个自定义键
+    Topbar = { Height = 40, ButtonsType = "Default" },   -- v2: 图标键; 保留原生三键(透明层只接管 □ 横向 / × 关脚本)
     OpenButton = {
         Title = "xloy付费版",
         Enabled = true,
