@@ -1,5 +1,5 @@
 --[[
-    StOriel StaminaDiag v1 · 圣奥里 (StOriel) 体力定位诊断 (只读, 不改游戏)
+    StOriel StaminaDiag v2 · 圣奥里 (StOriel) 体力定位诊断 (只读, 不改游戏)
     ------------------------------------------------------------
     用法: 进游戏让体力掉一点(90 多), 执行这一行:
       loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_StaminaDiag.lua"))()
@@ -25,7 +25,7 @@ local function add(...)
     out[#out + 1] = table.concat(t, " ")
 end
 
-add("=== StOriel StaminaDiag v1 ===", os.date("%Y-%m-%d %H:%M:%S"), "PlaceId=" .. tostring(game.PlaceId))
+add("=== StOriel StaminaDiag v2 ===", os.date("%Y-%m-%d %H:%M:%S"), "PlaceId=" .. tostring(game.PlaceId))
 
 local KWS = { "stam", "energy", "endur", "exhaust", "tired", "food", "hunger" }
 local function hit(s)
@@ -137,37 +137,73 @@ add("caps",
     "debug=" .. type(debug),
     "debug.getupvalue=" .. tostring(type(debug) == "table" and type(debug.getupvalue) or "nil"))
 
--- 输出: 控制台 + 文件 + 剪贴板
+-- 输出: 控制台 + 多路径文件 + 剪贴板 (v2: 每条路径都打印成功/失败原因)
 local text = table.concat(out, "\n")
-local okP, errP = pcall(function() print(text) end)
-if not okP then warn("[StaminaDiag] print 失败: " .. tostring(errP)) end
+local function log(s)
+    pcall(function() print(s) end)
+end
+log(text)
 
 local paths = {
     "抓包数据/StOriel_stamina_diag.txt",
     "StOriel_stamina_diag.txt",
+    "Delta/Workspace/StOriel_stamina_diag.txt",
     "Delta/Workspace/抓包数据/StOriel_stamina_diag.txt",
     "/sdcard/Delta/Workspace/抓包数据/StOriel_stamina_diag.txt",
+    "/sdcard/Delta/Workspace/StOriel_stamina_diag.txt",
     "/storage/emulated/0/Delta/Workspace/抓包数据/StOriel_stamina_diag.txt",
+    "/storage/emulated/0/Delta/Workspace/StOriel_stamina_diag.txt",
 }
-local wrote = nil
-if type(writefile) == "function" or type(appendfile) == "function" then
-    for _, p in ipairs(paths) do
-        local dir = p:match("^(.*)/[^/]+$")
-        if dir and dir ~= "" and type(isfolder) == "function" and type(makefolder) == "function" then
-            pcall(function() if not isfolder(dir) then makefolder(dir) end end)
-        end
-        local okw
-        if type(writefile) == "function" then
-            okw = pcall(writefile, p, text .. "\n")
-        else
-            okw = pcall(appendfile, p, text .. "\n")
-        end
-        if okw then wrote = p break end
+local wrote, tried = nil, {}
+for _, p in ipairs(paths) do
+    local dir = p:match("^(.*)/[^/]+$")
+    if dir and dir ~= "" and type(isfolder) == "function" and type(makefolder) == "function" then
+        pcall(function()
+            if not isfolder(dir) then makefolder(dir) end
+        end)
+    end
+    local okw, errw = false, nil
+    if type(writefile) == "function" then
+        local ok1, err1 = pcall(writefile, p, text .. "\n")
+        okw, errw = ok1, err1
+    end
+    if not okw and type(appendfile) == "function" then
+        local ok2, err2 = pcall(appendfile, p, text .. "\n")
+        if ok2 then okw = true else errw = errw or err2 end
+    end
+    tried[#tried + 1] = tostring(p) .. " -> " .. (okw and "OK" or ("FAIL: " .. tostring(errw)))
+    if okw then
+        wrote = p
+        break
     end
 end
-if wrote then print("[StaminaDiag] 已写入: " .. wrote .. "  (把内容发我)") end
-if type(setclipboard) == "function" then
-    pcall(setclipboard, text)
-    print("[StaminaDiag] 已复制到剪贴板")
+log("[StaminaDiag] 写入尝试:\n  " .. table.concat(tried, "\n  "))
+if wrote then
+    log("[StaminaDiag] 已写入: " .. tostring(wrote))
+else
+    log("[StaminaDiag] 所有路径都写失败 — 直接把上面控制台里 === StOriel StaminaDiag v2 === 开始到结束的文本复制发我")
 end
-print("[StaminaDiag] 完成")
+
+if type(listfiles) == "function" then
+    local okL, lf = pcall(listfiles, "")
+    if okL and type(lf) == "table" then
+        local hits = {}
+        for _, f in ipairs(lf) do
+            local sf = tostring(f):lower()
+            if sf:find("stamina", 1, true) or sf:find("抓包数据", 1, true) then
+                hits[#hits + 1] = tostring(f)
+            end
+        end
+        if #hits > 0 then
+            log("[StaminaDiag] listfiles 找到: " .. table.concat(hits, " | "))
+        else
+            log("[StaminaDiag] listfiles 没找到 stamina / 抓包数据 相关路径")
+        end
+    end
+end
+
+if type(setclipboard) == "function" then
+    local okc = pcall(setclipboard, text)
+    log(okc and "[StaminaDiag] 已复制到剪贴板 (直接粘贴发我)" or "[StaminaDiag] 剪贴板不可用")
+end
+log("[StaminaDiag] 完成")
