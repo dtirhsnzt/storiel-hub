@@ -36,7 +36,7 @@ def _ver(fname, label):
         return label
 
 HEADER = """--[[
-    xloy AllInOne v8 · 圣奥里 (StOriel) 主脚本合并版 (单次粘贴 / 单次 loadstring)
+    xloy AllInOne v9 · 圣奥里 (StOriel) 主脚本合并版 (单次粘贴 / 单次 loadstring)
     内置顺序: {stealth_ver} (反作弊绕过) → {hub_ver} (功能面板); 抓包器 Probe/Focus 单独使用
     用法: 整段粘贴执行; 或 loadstring(game:HttpGet(".../dist/StOriel_AllInOne.lua"))()
     两段各自 pcall 包裹: 一段报错不拖死另一段, 重跑先按栈顶到底卸旧实例, 不叠 hook

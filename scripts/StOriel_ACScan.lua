@@ -1,5 +1,5 @@
 --[[
-    StOriel ACScan v1 · 圣奥里 (StOriel) 反作弊侦查 (只读, 不改游戏)
+    StOriel ACScan v1.1 · 圣奥里 (StOriel) 反作弊侦查 (只读, 不改游戏)
     ------------------------------------------------------------
     用途: 被 267 体验封禁 / 想弄清它到底怎么判定时, 把游戏里和"封禁/检测/上报"相关的
           本地脚本(含字节码字符串)扫出来, 看它检查什么、往哪个 remote 上报。
@@ -24,7 +24,7 @@ local function add(...)
     out[#out + 1] = table.concat(t, " ")
 end
 
-add("=== StOriel ACScan v1 ===", os.date("%Y-%m-%d %H:%M:%S"), "PlaceId=" .. tostring(game.PlaceId))
+add("=== StOriel ACScan v1.1 ===", os.date("%Y-%m-%d %H:%M:%S"), "PlaceId=" .. tostring(game.PlaceId))
 
 -- 关键词 (小写匹配)
 local KEYWORDS = {
@@ -32,6 +32,10 @@ local KEYWORDS = {
     "cheat", "detect", "kick", "kicked", "ban", "banned", "punish", "punishment",
     "suspicious", "violation", "moderat", "watchdog", "flag", "reportgoogle",
     "analytics", "audit", "guard", "blockeduser", "blacklist", "whitelist",
+    -- v1.1: 客户端反作弊常见的"查执行器/查钩子/查界面"关键字
+    "getgenv", "hookfunction", "hookmetamethod", "getrawmetatable", "getconnections",
+    "getscriptbytecode", "getsenv", "executor", "synapse", "delta", "is_sirhurt",
+    "kavo", "windui", "screengui", "storiel", "grabkit",
 }
 
 local function clean(s)

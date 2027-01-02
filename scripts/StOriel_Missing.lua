@@ -1,5 +1,5 @@
 --[[
-    StOriel Missing v1 · 圣奥里 (StOriel) 缺口协议专项抓包 (自带反作弊绕过)
+    StOriel Missing v1.1 · 圣奥里 (StOriel) 缺口协议专项抓包 (自带反作弊绕过)
     ------------------------------------------------------------
     只抓还缺的 / 没见过的协议, 每条都附带 "调用者脚本+行号", 并生成可直接粘贴的调用代码:
       1) MISS   缺口清单:
@@ -17,6 +17,8 @@
       抓包数据/StOriel_missing.log        每次启动清空; 每行带 [MISS]/[NEW]/[NEWR]/[ALL] 和 <- 调用者
       抓包数据/StOriel_missing_code.txt   现成调用代码 (面板「复制代码」也复制到剪贴板)
       抓包数据/StOriel_missing_verbs.txt  各类命中次数汇总
+    v1.1: 「模式:全抓」自动跳过高频噪声 verb(charRot/setStaminaOrFood/propertyListener 等),
+          出租车这类流程用全抓模式也不会被刷屏; 「清空」会在日志里写一条 -- [MARK] 方便切时间窗
     卸载: _G.StOrielMissing.destroy() / _G.StOrielMissingStop()
 ]]
 
@@ -147,6 +149,15 @@ do
     for _, v in ipairs(list) do ALL_KNOWN[v] = true end
 end
 
+-- 全抓模式下仍然跳过的高频噪声 verb (只影响 allMode; 缺口模式本来就不收已知的)
+local NOISE_VERBS = {
+    charRot = true, charPivotTo = true, setStaminaOrFood = true, propertyListener = true,
+    walkBlend = true, humFloor = true, customTweenService = true, tweenServiceSet = true,
+    emit = true, emitBlood = true, setVehicleDynamicLights = true, vehicleCollisionEmitters = true,
+    train = true, charCheckpoint = true, charRotType = true, humanoidState = true,
+    controlsGuide = true, indicator = true, loaded = true, ragdoll = true,
+}
+
 local KNOWN_REMOTES = {
     PlayerEvent = true, PlayerFunc = true, UnreliableEvent = true, ChangeMoney = true, AccessData = true,
 }
@@ -189,7 +200,10 @@ local function classify(name, label, args)
             if string.find(name, kw, 1, true) then return nil end
         end
     end
-    if ST.allMode then return "ALL", verb end
+    if ST.allMode then
+        if type(verb) == "string" and NOISE_VERBS[verb] then return nil end
+        return "ALL", verb
+    end
     if name and FULL_REMOTES[name] then return "MISS", verb end
     if type(verb) == "string" then
         local set = name and MISSING_VERBS[name]
@@ -879,6 +893,10 @@ btnClear.MouseButton1Click:Connect(function()
     for k in pairs(sigCount) do sigCount[k] = nil end
     for k in pairs(VERB_CNT) do VERB_CNT[k] = nil end
     for i = #CODE, 1, -1 do CODE[i] = nil end
+    if ST.rec and ST.fileOn then
+        fileQueue("-- [MARK] " .. os.date("%H:%M:%S") .. " 清空(之后的动作都在下面) 模式=" .. (ST.allMode and "全抓" or "缺口"))
+        fileFlush()
+    end
     dirty = true
 end)
 btnMode.MouseButton1Click:Connect(function()
@@ -1014,6 +1032,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Missing] 就绪 v1(缺口专项+调用者+生成代码), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
+print(string.format("[Missing] 就绪 v1.1(缺口专项+调用者+生成代码), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
     tostring(hookOK), #evList,
     tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))), tostring(__stealthState)))

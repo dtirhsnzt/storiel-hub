@@ -1,5 +1,5 @@
 --[[
-    StOriel Hub v18 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
+    StOriel Hub v19 (xloy付费版) · 圣奥里 (StOriel) Roblox 全功能合集 · WindUI (扩展版)
     协议来源: 12-22 ~ 12-26 抓包 + 推理补齐 (未验证项在界面和注释里标了 实验)
     运行环境: 任意 Roblox Lua 执行器 (Delta / Script-Ware / Krnl / Synapse 系), 需 http / loadstring / writefile(可选)
     用法: 进游戏后整段粘贴执行; RightShift 开关窗口
@@ -40,6 +40,8 @@
              × 改关闭脚本 (接管 Close, 不再弹确认框只关窗口 -> 卸载 Hub+Stealth+加载器)
              界面缩放默认改为 自动适配设备屏幕 (autoUi=true, 按 ViewportSize 算 0.45~0.95, 旋转屏幕自动重算);
              配置页「自动适配屏幕」开关 + 手动滑块(50~100, 拖动自动关自动)
+    v19 性能: 主循环按需降频 —— 没开任何功能时 0.35s 醒一次(有功能才 0.10s 快跑), 主循环一次取角色不重复查;
+             破解循环没开破解相关时 1.5s 醒一次; WindUI 本地缓存(xloy_WindUI_cache.lua), 第二次起秒开不再每次拉 1.3MB
     卸载: _G.StOrielHub.destroy()
 ]]
 
@@ -1628,11 +1630,27 @@ local function cleanupMovement()
     end
 end
 
+-- v19: 主循环只有在开着功能时才 0.10s 跑; 全关时 0.35s 醒一次(不空转占 CPU)
+local MAIN_FAST_FLAGS = {
+    "afkMove", "antiRagdoll", "autoAim", "autoEscape", "autoEvade", "autoFire",
+    "autoFlee", "autoHack", "autoHeal", "autoInteract", "autoTire", "autoUncuff", "autoUnflip",
+    "autoWanted", "esp", "farm", "foodLock", "infAmmo", "infFuel", "interactAll", "jumpHack",
+    "playerESP", "speed", "stamina", "steal", "vehFuel", "vehSpeed", "noclip", "fly", "fullbright",
+    "blockDamage",
+}
+local function mainLoopBusy()
+    for i = 1, #MAIN_FAST_FLAGS do
+        if S[MAIN_FAST_FLAGS[i]] then return true end
+    end
+    return false
+end
+
 task.spawn(function()
     while running do
-        task.wait(CFG.tick)
+        task.wait(mainLoopBusy() and CFG.tick or 0.35)
         local ok, err = pcall(function()
-            local c, root = getChar(), getRoot()
+            local c = getChar()
+            local root = c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head"))
             if not c or not root then return end
             local rp = root.Position
 
@@ -1934,7 +1952,8 @@ end)
 -- 破解主循环 (独立 task, 买工具会 yield 不卡主循环)
 task.spawn(function()
     while running do
-        task.wait(0.6 + math.random() * 0.3)
+        local crackOn = S.crackAll or S.autoATM or S.autoCash
+        task.wait(crackOn and (0.6 + math.random() * 0.3) or 1.5)
         if os.clock() >= nextCrackGc then
             nextCrackGc = os.clock() + 60
             local gnow = os.clock()
@@ -2060,19 +2079,36 @@ end)
 
 local WindUI
 do
-    local urls = {
-        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
-        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
-    }
-    for _, url in ipairs(urls) do
-        local ok, res = pcall(function()
-            return loadstring(game:HttpGet(url))()
-        end)
-        if ok and type(res) == "table" then
-            WindUI = res
-            break
+    -- v19: WindUI 本地缓存 —— 第一次下载后存 xloy_WindUI_cache.lua, 之后秒载, 不再每次拉 1.3MB
+    local cachePath = "xloy_WindUI_cache.lua"
+    local function tryLoad(src)
+        if type(src) ~= "string" or #src < 200000 then return nil end
+        local fn = loadstring(src, "=WindUI")
+        if type(fn) ~= "function" then return nil end
+        local ok, res = pcall(fn)
+        if ok and type(res) == "table" then return res end
+        return nil
+    end
+    if type(readfile) == "function" then
+        local okr, cached = pcall(readfile, cachePath)
+        if okr then WindUI = tryLoad(cached) end
+    end
+    if not WindUI then
+        local urls = {
+            "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+            "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+        }
+        for _, url in ipairs(urls) do
+            local okh, body = pcall(function() return game:HttpGet(url) end)
+            local res = nil
+            if okh then res = tryLoad(body) end
+            if res then
+                WindUI = res
+                if type(writefile) == "function" then pcall(writefile, cachePath, body) end
+                break
+            end
+            warn("[StOriel] WindUI 源失败: " .. url .. " -> " .. tostring(okh and "loadstring 失败" or body))
         end
-        warn("[StOriel] WindUI 源失败: " .. url .. " -> " .. tostring(res))
     end
 end
 if not WindUI then
@@ -2238,7 +2274,7 @@ do
     end)
 end
 
-Window:Tag({ Title = "v18", Color = "ElementBackground" })
+Window:Tag({ Title = "v19", Color = "ElementBackground" })
 
 local toggles = {}
 
@@ -3038,7 +3074,7 @@ end)
 -- ---------- 关于 ----------
 local tabAbout = Window:Tab({ Title = "关于", Icon = "info" })
 tabAbout:Paragraph({
-    Title = "xloy付费版 v18",
+    Title = "xloy付费版 v19",
     Desc = "协议来自 12-22 ~ 12-26 抓包, 未验证项标了 实验。v6: 扩展页签 (全提示触发/自动清零通缉/无限弹药/自动逃跑/自动停手/防AFK) + 玩家传送 + 收藏点跨会话 + FPS/坐标 HUD + 玩家血量 ESP。\nRightShift 开关窗口; 配置自动存到 " .. CFG.savePath .. "。\n_G.StOrielHub 暴露 state / cfg / pe / pf / ue / teleport / interact / rewards / startHack / log / destroy。",
     Icon = "solar:info-circle-bold",
 })
@@ -3121,4 +3157,4 @@ if type(getgenv) == "function" then
     pcall(function() getgenv().StOrielHub = _G.StOrielHub end)
 end
 
-print("[StOriel] 装载完成 v18, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
+print("[StOriel] 装载完成 v19, hook=" .. tostring(hookOK) .. ", WindUI=" .. tostring(WindUI.Version))
