@@ -299,11 +299,13 @@ async function handleAdmin(request, env, path) {
     for (let i = 0; i < count; i++) {
       let key = "";
       let hash = "";
+      let fresh = false;
       for (let t = 0; t < 6; t++) {
         key = randomKey();
         hash = await sha256hex(key);
-        if (!(await readLic(env, hash))) break;
+        if (!(await readLic(env, hash))) { fresh = true; break; }
       }
+      if (!fresh) return json({ ok: false, error: "卡密生成冲突, 请重试" }, 500);
       const expiresAt = days === 0 ? 0 : now + days * 86400;
       const rec = { plan, expiresAt, hwid: "", banned: false, createdAt: now, keyHint: key.slice(0, 9) + "..." };
       await putLic(env, hash, rec);

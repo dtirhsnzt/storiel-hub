@@ -1,11 +1,11 @@
 --[[
-    xloy AllInOne v9 · 圣奥里 (StOriel) 主脚本合并版 (单次粘贴 / 单次 loadstring)
-    内置顺序: Stealth v8 (反作弊绕过) → Hub v19 (功能面板); 抓包器 Probe/Focus 单独使用
+    xloy AllInOne v11 · 圣奥里 (StOriel) 主脚本合并版 (单次粘贴 / 单次 loadstring)
+    内置顺序: Stealth v9.1 (反作弊绕过) → Hub v19 (功能面板); 抓包器 Probe/Focus 单独使用
     用法: 整段粘贴执行; 或 loadstring(game:HttpGet(".../dist/StOriel_AllInOne.lua"))()
     两段各自 pcall 包裹: 一段报错不拖死另一段, 重跑先按栈顶到底卸旧实例, 不叠 hook
     结束提示: "[AllInOne] 脚本加载成功" 或 "[AllInOne] 脚本加载失败 | Stealth=.. Hub=.."
     卸载: getgenv().StOrielHub.destroy() / getgenv().StOrielStealth.destroy()
-    抓包器: scripts/StOriel_Probe.lua、scripts/StOriel_Focus.lua 单独执行, 不包含在本文件内
+    抓包器/诊断 (Probe/Focus/Target/CatchAll/Missing/ACScan/StaminaDiag) 单独执行, 不包含在本文件内
     本文件由 tools/build_allinone.py 自动生成, 改代码请改 scripts/ 下对应文件后重新生成
 ]]
 
@@ -32,7 +32,7 @@ task.wait(0.3)
 -- ======================= part 1/2: StOriel_Stealth.lua (StOrielStealth) =======================
 local __ok1, __err1 = pcall(function()
 --[[
-    StOriel Stealth v8 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
+    StOriel Stealth v9.1 · 圣奥里 (StOriel) 反检测 / 反作弊绕过层
     运行环境: 任意 Roblox Lua 执行器; 与 StOriel_Hub 可同时运行 (namecall 链式叠加)
     建议加载顺序: 先 Stealth, 再 Hub, 最后 Probe(可选) —— 卸载 Hub 时 Hook 会回落到 Stealth
 
@@ -62,6 +62,16 @@ local __ok1, __err1 = pcall(function()
        4) 限频 gaps 放宽起手类调用 (equipItem/modifyInventory/quest*/bullet 等),
           避免装备/交互调用被静默吞掉导致"点了解码没反应"
        5) hook watchdog: 每 2 秒检查, __namecall 被还原成原函数且 15 秒无调用时自动重装
+    v9 强化(全部问题一次修):
+       1) namecall 快路径: 90%+ 的调用(非 PE/PF/UE、非 GA、非可疑名 remote)直接放行,
+          不再对每次方法调用都 pcall(getnamecallmethod) —— 手机/多层 hook 下明显更轻, 减少异常与卡顿
+       2) 可疑 remote 动态名单: 启动扫描 + DescendantAdded 新出现的可疑名 remote 自动纳入
+       3) 界面名伪装 hideUiNames: 每 2 秒扫 PlayerGui / gethui() / CoreGui 的 ScreenGui,
+          名字含 storiel/xloy/grabkit/windui/kavo/rayfield/exploit/cheat/hack 等的改成 UI_xxxxxx
+          (只改名, 不影响脚本用引用操作自己的界面)
+       4) 状态里可看 uiRenamed; 关闭伪装设 cfg.hideUiNames = false
+    v9.1: watchRemote 改成直接读 ClassName/Name 属性(不再每次 3 个 pcall 闭包),
+          DescendantAdded 高频触发时也不拖累; 启动扫描同样走 pcall 兜底
     卸载: _G.StOrielStealth.destroy()
 ]]
 
@@ -106,6 +116,7 @@ local CFG = {
     alertWindow     = 8,      -- 弱告警词二次确认窗口(秒)
     allowName       = {},     -- 放行名单: remote 名/父级名含这些子串时永不按可疑名拦截
     freezeLocalAC   = false,  -- true=禁用本地名字可疑的 LocalScript (可能被服务端心跳发现, 默认关)
+    hideUiNames     = true,   -- v9: 把自己/执行器的 ScreenGui 名字伪装成 UI_xxxxxx (防游戏扫 PlayerGui/CoreGui 找外挂界面)
     -- 收紧后的可疑名: 去掉 anti/guard/watch/ban 这类过宽词, 避免误伤 Bank/bodyguard 等正常 remote
     suspiciousName  = {
         "anticheat", "anti_cheat", "anti-cheat", "cheat",
@@ -160,6 +171,7 @@ local STAT = {
     scriptsOff   = 0,    -- freezeLocalAC 关掉的脚本数
     hookMode     = "none",
     hookReinstalls = 0,  -- v8: watchdog 自动重装次数
+    uiRenamed    = 0,    -- v9: 被改名的外挂 ScreenGui 次数
 }
 
 local alive = true
@@ -242,19 +254,34 @@ local function shouldBlock(self, isExec)
     return false
 end
 
--- 启动时只统计一下, 实际拦截走 shouldBlock 的运行时判定
+-- v9: 快路径判定表 —— 只有 我们的 remote / GA / 名字可疑的 remote 才需要进 getnamecallmethod;
+--     其它 90%+ 的 namecall 直接放行, 不再每次调用都 pcall(getnamecallmethod)
+local WATCH = {}
+-- 直接读属性(不套 pcall 闭包); 调用方统一 pcall(watchRemote, d) 兜底
+local function watchRemote(d)
+    if d == nil then return false end
+    if PROTECT[d] or d == GA then return false end
+    local cn = d.ClassName
+    if cn ~= "RemoteEvent" and cn ~= "RemoteFunction" and cn ~= "UnreliableRemoteEvent" then return false end
+    local nm = d.Name
+    if type(nm) ~= "string" then nm = "" end
+    local par = d.Parent
+    local pm = ""
+    if par then
+        local pn = par.Name
+        if type(pn) == "string" then pm = pn end
+    end
+    if (nameSuspicious(nm) or nameSuspicious(pm)) and not (nameAllowed(nm) or nameAllowed(pm)) then
+        WATCH[d] = true
+        return true
+    end
+    return false
+end
+
 local scanCount = 0
 for _, d in ipairs(RS:GetDescendants()) do
-    local cn = d.ClassName
-    if (cn == "RemoteEvent" or cn == "RemoteFunction" or cn == "UnreliableRemoteEvent")
-        and not PROTECT[d] and d ~= GA then
-        local nm, pm = d.Name, ""
-        pcall(function() pm = d.Parent and d.Parent.Name or "" end)
-        if (nameSuspicious(nm) or nameSuspicious(pm))
-            and not (nameAllowed(nm) or nameAllowed(pm)) then
-            scanCount = scanCount + 1
-        end
-    end
+    local okw, hit = pcall(watchRemote, d)
+    if okw and hit then scanCount = scanCount + 1 end
 end
 
 local checkCallerFn = type(checkcaller) == "function" and checkcaller or nil
@@ -453,6 +480,15 @@ end
 bindAlert(PE)
 if UE then bindAlert(UE) end   -- UnreliableRemoteEvent 不是 RemoteEvent 子类, 直接挂, pcall 兜底
 
+-- v9: 运行期新出现的可疑名 remote 也立刻纳入快路径判定表(WATCH)
+pcall(function()
+    local c = game.DescendantAdded:Connect(function(d)
+        if not alive then return end
+        pcall(watchRemote, d)
+    end)
+    stealthConns[#stealthConns + 1] = c
+end)
+
 -- ================= 传送拆段 =================
 
 local MAX_STEPS = 60   -- 单次传送最多拆 60 段 (~2700 studs), 再多直接拒绝防递归刷屏
@@ -566,7 +602,12 @@ end
 
 local function wrapper(self, ...)
     lastCallAt = os.clock()
-    if (tpInternal or not alive) and oldNamecall then
+    if oldNamecall == nil then return nil end
+    if tpInternal or not alive then
+        return oldNamecall(self, ...)
+    end
+    -- v9 快路径: 绝大多数 namecall 不是我们的 remote, 也不是可疑名 remote / GA → 直接放行
+    if self ~= PE and self ~= PF and self ~= UE and self ~= GA and not WATCH[self] then
         return oldNamecall(self, ...)
     end
     -- getnamecallmethod 在多层 newcclosure 叠加时可能抛错或返回 nil, 出错就直接放行, 绝不炸调用
@@ -577,10 +618,7 @@ local function wrapper(self, ...)
             return nil
         end
     end
-    if oldNamecall then
-        return oldNamecall(self, ...)
-    end
-    return nil
+    return oldNamecall(self, ...)
 end
 
 -- ================= 装 hook: raw 元表优先, 失败退 hookmetamethod =================
@@ -656,6 +694,69 @@ end)
 
 if CFG.downgradeRules then downgradeRules() end
 freezeAntiCheatScripts()
+
+-- ================= v9: 界面名伪装 =================
+-- 游戏本地脚本若扫 PlayerGui/CoreGui 找外挂 UI(名字含 storiel/xloy/windui/exploit...), 改掉就找不到
+local UI_BAD = {
+    "storiel", "xloy", "grabkit", "windui", "kavo", "rayfield", "suzume", "orion",
+    "linoria", "exploit", "cheat", "hack", "autofarm", "script hub", "scripthub",
+}
+local function maskOneGui(g)
+    local nm = ""
+    pcall(function() nm = tostring(g.Name) end)
+    local low = string.lower(nm)
+    local hit = false
+    for i = 1, #UI_BAD do
+        if string.find(low, UI_BAD[i], 1, true) then hit = true break end
+    end
+    if not hit then return false end
+    local newName = "UI_" .. tostring(math.random(100000, 999999))
+    local ok = pcall(function() g.Name = newName end)
+    if ok then
+        STAT.uiRenamed = STAT.uiRenamed + 1
+        if STAT.uiRenamed <= 5 then
+            print("[Stealth] 界面名伪装: " .. nm .. " -> " .. newName)
+        end
+    end
+    return ok
+end
+
+local function maskGuisOnce()
+    if not CFG.hideUiNames then return end
+    local roots = {}
+    local pg = LP:FindFirstChild("PlayerGui")
+    if pg then roots[#roots + 1] = pg end
+    if type(gethui) == "function" then
+        local okh, h = pcall(gethui)
+        if okh and h then roots[#roots + 1] = h end
+    end
+    local okc, cg = pcall(function() return game:GetService("CoreGui") end)
+    if okc and cg then roots[#roots + 1] = cg end
+    local seen = {}
+    for _, root in ipairs(roots) do
+        if root and not seen[root] then
+            seen[root] = true
+            local okk, kids = pcall(function() return root:GetChildren() end)
+            if okk and type(kids) == "table" then
+                for _, ch in ipairs(kids) do
+                    local okG, isGui = pcall(function() return ch:IsA("ScreenGui") end)
+                    if okG and isGui then
+                        -- 只改名字命中的(游戏自带 ScreenGui 名字不会含这些词)
+                        pcall(maskOneGui, ch)
+                    end
+                end
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    task.wait(1)
+    while alive do
+        if CFG.hideUiNames then pcall(maskGuisOnce) end
+        task.wait(2)
+    end
+end)
 
 -- ================= 状态打印 / 接口 =================
 
@@ -735,7 +836,7 @@ if type(getgenv) == "function" then
                 tpBlocked = STAT.tpBlocked, tpChained = STAT.tpChained,
                 quietDropped = STAT.quietDropped,
                 alerts = STAT.alerts, alertHits = STAT.alertHits, lastAlert = STAT.lastAlert,
-                rules = STAT.rulesTouched, scriptsOff = STAT.scriptsOff,
+                rules = STAT.rulesTouched, scriptsOff = STAT.scriptsOff, uiRenamed = STAT.uiRenamed,
                 blockedBy = STAT.blockedBy, throttledBy = STAT.throttledBy,
             }
         end
@@ -753,9 +854,10 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Stealth] 就绪 v8 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d",
+print(string.format("[Stealth] 就绪 v9.1 hook=%s mode=%s 扫描可疑=%d 个 remote GA=%s 链式传送=%s 规则=%s 冻结脚本=%d 界面伪装=%s",
     tostring(hookOK), STAT.hookMode, scanCount, tostring(GA ~= nil),
-    CFG.tpChain and "开" or "关", tostring(STAT.rulesTouched), STAT.scriptsOff))
+    CFG.tpChain and "开" or "关", tostring(STAT.rulesTouched), STAT.scriptsOff,
+    CFG.hideUiNames and "开" or "关"))
 end)
 
 -- ======================= part 2/2: StOriel_Hub.lua (StOrielHub) =======================
@@ -1912,9 +2014,12 @@ do
             if oldNamecall then return oldNamecall(self, ...) end
             return nil
         end
+        -- v19: 快路径: 不是 4 个远程对象就直接放行(省掉每次 namecall 的 pcall(getnamecallmethod))
+        if self ~= PE and self ~= PF and self ~= UE and self ~= CM then
+            return oldNamecall(self, ...)
+        end
         local okM, method = pcall(getnamecallmethod)
-        if okM and (method == "FireServer" or method == "InvokeServer")
-            and (self == PE or self == PF or self == UE or self == CM) then
+        if okM and (method == "FireServer" or method == "InvokeServer") then
             local args = table.pack(...)   -- vararg 必须先收到外层, 内层函数不能直接 ... 
             local ok, block = pcall(function()
                 if S.consoleLog then

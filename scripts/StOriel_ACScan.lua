@@ -1,5 +1,5 @@
 --[[
-    StOriel ACScan v1.1 · 圣奥里 (StOriel) 反作弊侦查 (只读, 不改游戏)
+    StOriel ACScan v1.2 · 圣奥里 (StOriel) 反作弊侦查 (只读, 不改游戏)
     ------------------------------------------------------------
     用途: 被 267 体验封禁 / 想弄清它到底怎么判定时, 把游戏里和"封禁/检测/上报"相关的
           本地脚本(含字节码字符串)扫出来, 看它检查什么、往哪个 remote 上报。
@@ -24,7 +24,7 @@ local function add(...)
     out[#out + 1] = table.concat(t, " ")
 end
 
-add("=== StOriel ACScan v1.1 ===", os.date("%Y-%m-%d %H:%M:%S"), "PlaceId=" .. tostring(game.PlaceId))
+add("=== StOriel ACScan v1.2 ===", os.date("%Y-%m-%d %H:%M:%S"), "PlaceId=" .. tostring(game.PlaceId))
 
 -- 关键词 (小写匹配)
 local KEYWORDS = {
@@ -48,7 +48,13 @@ local function scanContainer(tag, root, seen)
     if not root then return end
     local okAll, list = pcall(function() return root:GetDescendants() end)
     if not okAll or type(list) ~= "table" then return end
+    local scanned = 0
     for _, d in ipairs(list) do
+        scanned = scanned + 1
+        -- v1.2: 每扫 120 个实例让出一帧, 大游戏(几千脚本)扫描时不会卡死
+        if scanned % 120 == 0 and type(task) == "table" and type(task.wait) == "function" then
+            task.wait()
+        end
         if d:IsA("LuaSourceContainer") then
             local full = nil
             pcall(function() full = d:GetFullName() end)

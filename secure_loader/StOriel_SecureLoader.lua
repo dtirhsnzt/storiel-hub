@@ -256,7 +256,8 @@ local function runSet(keys)
     local parts, loaded, allOK = {}, {}, true
     for _, key in ipairs(keys) do
         local ok, msg = loadOne(key)
-        parts[#parts + 1] = (ok and "[OK] " or "[FAIL] ") .. FILES[key].title ..
+        local ftitle = FILES[key] and FILES[key].title or tostring(key)
+        parts[#parts + 1] = (ok and "[OK] " or "[FAIL] ") .. ftitle ..
             (ok and "" or (" : " .. tostring(msg)))
         if not ok then allOK = false break end
         loaded[#loaded + 1] = key
@@ -275,16 +276,36 @@ end
 
 local WindUI
 do
-    local urls = {
-        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
-        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
-    }
-    for _, url in ipairs(urls) do
-        local ok, res = pcall(function()
-            return loadstring(game:HttpGet(url))()
-        end)
-        if ok and type(res) == "table" then WindUI = res break end
-        warn("[xloy付费版] WindUI 源失败: " .. url .. " -> " .. tostring(res))
+    -- v4.1: WindUI 本地缓存(与 Hub 共用 xloy_WindUI_cache.lua) —— 首次下载后秒载, 不再每次拉 1.3MB
+    local cachePath = "xloy_WindUI_cache.lua"
+    local function tryLoad(src)
+        if type(src) ~= "string" or #src < 200000 then return nil end
+        local fn = loadstring(src, "=WindUI")
+        if type(fn) ~= "function" then return nil end
+        local ok, res = pcall(fn)
+        if ok and type(res) == "table" then return res end
+        return nil
+    end
+    if type(readfile) == "function" then
+        local okr, cached = pcall(readfile, cachePath)
+        if okr then WindUI = tryLoad(cached) end
+    end
+    if not WindUI then
+        local urls = {
+            "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+            "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+        }
+        for _, url in ipairs(urls) do
+            local okh, body = pcall(function() return game:HttpGet(url) end)
+            local res = nil
+            if okh then res = tryLoad(body) end
+            if res then
+                WindUI = res
+                if type(writefile) == "function" then pcall(writefile, cachePath, body) end
+                break
+            end
+            warn("[xloy付费版] WindUI 源失败: " .. url .. " -> " .. tostring(okh and "loadstring 失败" or body))
+        end
     end
 end
 if not WindUI then
@@ -292,6 +313,7 @@ if not WindUI then
     return
 end
 
+local windConns = {}
 local Window = WindUI:CreateWindow({
     Title = "xloy付费版",
     Author = "xloy",
@@ -323,9 +345,10 @@ do
     pcall(function()
         local cam = workspace.CurrentCamera
         if cam then
-            cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            local c = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
                 pcall(function() Window:SetUIScale(autoScale()) end)
             end)
+            windConns[#windConns + 1] = c
         end
     end)
 end
@@ -343,6 +366,8 @@ API = {
     unloadAll = unloadAll,
     destroy = function()
         destroyed = true
+        for _, c in ipairs(windConns) do pcall(function() c:Disconnect() end) end
+        windConns = {}
         pcall(function() Window:Destroy() end)
         if _G.StOrielSecureLoader == API then _G.StOrielSecureLoader = nil end
         if _G.xloySecureLoader == API then _G.xloySecureLoader = nil end
@@ -572,4 +597,4 @@ if CFG.auto and #keyInput >= 8 then
     end)
 end
 
-print(string.format("[xloy付费版] 就绪 v1, api=%s, hwid=%s", tostring(CFG.api), tostring(HWID)))
+print(string.format("[xloy付费版] SecureLoader 就绪 v4, api=%s, hwid=%s", tostring(CFG.api), tostring(HWID)))

@@ -23,7 +23,7 @@ secure_loader/
 └── StOriel_SecureLoader.lua    客户端授权加载器 (WindUI，卡密输入 + 拉取加载)
 worker/
 ├── worker.js                   Cloudflare Worker 源码 (ES Module)
-├── bundle.js                   由 tools/build_secure.py 生成，内含 4 个混淆脚本
+├── bundle.js                   由 tools/build_secure.py 生成，内含 2 个混淆脚本 (stealth / hub)
 ├── wrangler.toml               部署模板 (改 KV id)
 ├── package.json                type: module
 └── test_local.mjs              离线自测 (node test_local.mjs)

@@ -1,5 +1,5 @@
 --[[
-    StOriel Missing v1.1 · 圣奥里 (StOriel) 缺口协议专项抓包 (自带反作弊绕过)
+    StOriel Missing v1.2 · 圣奥里 (StOriel) 缺口协议专项抓包 (自带反作弊绕过)
     ------------------------------------------------------------
     只抓还缺的 / 没见过的协议, 每条都附带 "调用者脚本+行号", 并生成可直接粘贴的调用代码:
       1) MISS   缺口清单:
@@ -19,6 +19,8 @@
       抓包数据/StOriel_missing_verbs.txt  各类命中次数汇总
     v1.1: 「模式:全抓」自动跳过高频噪声 verb(charRot/setStaminaOrFood/propertyListener 等),
           出租车这类流程用全抓模式也不会被刷屏; 「清空」会在日志里写一条 -- [MARK] 方便切时间窗
+    v1.2: 调用者(脚本:行)只在真正记录时才计算(去重跳过的不再白算, 全抓模式更顺);
+          verbs 汇总文件只在有变化时写
     卸载: _G.StOrielMissing.destroy() / _G.StOrielMissingStop()
 ]]
 
@@ -472,6 +474,7 @@ local dirty = true
 local seenAt, keyCount, sigCount = {}, {}, {}
 local CODE = {}
 local VERB_CNT = {}
+local summaryDirty = false
 local codePath = pickPath(CFG.codePaths)
 local verbPath = pickPath(CFG.verbPaths)
 if codePath and FS.write then pcall(FS.write, codePath, CODE_HEAD) end
@@ -533,11 +536,13 @@ end
 local function bumpVerb(label, method, verb, kind)
     local k = kind .. " " .. tostring(label) .. (method and (":" .. method) or "") .. "[" .. tostring(verb) .. "]"
     VERB_CNT[k] = (VERB_CNT[k] or 0) + 1
+    summaryDirty = true
 end
 
 local function record(dir, kind, label, name, method, args, verb, caller)
     local key = kind .. ":" .. dir .. ":" .. tostring(label) .. ":" .. tostring(method) .. ":" .. tostring(verb)
     if not wantLog(key, args) then return false end
+    if caller == nil then caller = callerInfo() end
     local head = tostring(label)
     if method then head = head .. ":" .. method end
     if verb ~= nil then head = head .. "[" .. tostring(verb) .. "]" end
@@ -583,8 +588,10 @@ local function record(dir, kind, label, name, method, args, verb, caller)
     return true
 end
 
-local function flushSummary()
+local function flushSummary(force)
     if not verbPath then return end
+    if not force and not summaryDirty then return end
+    summaryDirty = false
     local lines = { "-- StOriel Missing verbs " .. os.date("%Y-%m-%d %H:%M:%S") }
     for k, n in pairs(VERB_CNT) do
         lines[#lines + 1] = tostring(n) .. "\t" .. k
@@ -612,11 +619,10 @@ do
                 local args = table.pack(...)
                 local okCls, kind, verb = pcall(classify, name, label, args)
                 if okCls and kind then
-                    local caller = callerInfo()
-                    pcall(record, "OUT", kind, label, name, method, args, verb, caller)
+                    pcall(record, "OUT", kind, label, name, method, args, verb, nil)
                     if method == "InvokeServer" then
                         local rets = table.pack(oldNamecall(self, ...))
-                        pcall(record, "RET", kind, label, name, method, rets, verb, caller)
+                        pcall(record, "RET", kind, label, name, method, rets, verb, nil)
                         return table.unpack(rets, 1, rets.n)
                     end
                 end
@@ -870,7 +876,7 @@ btnRec.MouseButton1Click:Connect(function() ST.rec = not ST.rec refreshBtns() en
 btnFlush.MouseButton1Click:Connect(function()
     fileFlush()
     if codePath and FS.write then pcall(FS.write, codePath, buildCodeText()) end
-    flushSummary()
+    flushSummary(true)
     dirty = true
 end)
 btnCopy.MouseButton1Click:Connect(function()
@@ -892,6 +898,7 @@ btnClear.MouseButton1Click:Connect(function()
     for k in pairs(keyCount) do keyCount[k] = nil end
     for k in pairs(sigCount) do sigCount[k] = nil end
     for k in pairs(VERB_CNT) do VERB_CNT[k] = nil end
+    summaryDirty = true
     for i = #CODE, 1, -1 do CODE[i] = nil end
     if ST.rec and ST.fileOn then
         fileQueue("-- [MARK] " .. os.date("%H:%M:%S") .. " 清空(之后的动作都在下面) 模式=" .. (ST.allMode and "全抓" or "缺口"))
@@ -928,7 +935,7 @@ task.spawn(function()
             end
             if os.clock() - lastSummary > 2 then
                 lastSummary = os.clock()
-                flushSummary()
+                if summaryDirty then flushSummary() end
             end
             local nowc = os.clock()
             if nowc - lastGc > 10 then
@@ -978,7 +985,7 @@ API = {
         alive = false
         fileFlush()
         if codePath and FS.write then pcall(FS.write, codePath, buildCodeText()) end
-        flushSummary()
+        flushSummary(true)
         for _, c in ipairs(inConns) do pcall(function() c:Disconnect() end) end
         inConns = {}
         for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
@@ -1032,6 +1039,6 @@ if type(getgenv) == "function" then
     end)
 end
 
-print(string.format("[Missing] 就绪 v1.1(缺口专项+调用者+生成代码), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
+print(string.format("[Missing] 就绪 v1.2(缺口专项+调用者+生成代码), hook=%s, remote=%d, 文件=%s, 反作弊绕过=%s",
     tostring(hookOK), #evList,
     tostring(FILE.path or ("失败: " .. tostring(FILE.lastErr))), tostring(__stealthState)))

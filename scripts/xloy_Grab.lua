@@ -1,5 +1,5 @@
 --[[
-    xloy 全能抓包 v1.0.0 · 加载器 (对「全能抓取工具 3.2.82」运行时打补丁后执行)
+    xloy 全能抓包 v1.0.1 · 加载器 (对「全能抓取工具 3.2.82」运行时打补丁后执行)
     基于 mrkfqqwee/QuanNengZhuaQu 3.2.81/11.lua (含 WindUI 1.6.66 + Better Dex 2.5.4, 均 MIT)
     补丁内容:
       1) 品牌改为 「xloy 全能抓包」, 版本 1.0.0
@@ -249,6 +249,22 @@ K.TOOL = "xloy 全能抓包"]==],
         new = [==[K.notify(K.TOOL .. " v" .. K.VERSION, string.format("反作弊绕过：%s；扫到 %d 个远程、%d 个脚本、%d 个资源（已抓过的协议自动跳过）。去游戏里玩一会儿，回来在「开始」页点绿色按钮，就能一键发给 AI。", tostring(K.S.stealthState or "?"), #K.S.remotes, #K.S.scripts, K.res.totalCount()), "solar:compass-bold", 6)]==],
     },
 }
+
+-- 3.0) 校验缓存: 补丁 #1 的锚点必须在, 否则说明缓存损坏/原版更新 → 丢掉缓存重新下载一次
+do
+    local a = string.find(src, PATCHES[1].old, 1, true)
+    if a == nil and srcFrom == "cache" then
+        log("本地缓存与当前原版不匹配, 重新下载...")
+        if type(delfile) == "function" then pcall(delfile, CACHE_FILE) elseif type(deletefile) == "function" then pcall(deletefile, CACHE_FILE) end
+        local okh2, body2 = pcall(function() return game:HttpGet(BASE_URL) end)
+        if okh2 and type(body2) == "string" and #body2 > 1000000 then
+            src = body2
+            srcFrom = "http"
+            if type(writefile) == "function" then pcall(writefile, CACHE_FILE, src) end
+            log("重新下载原版完成 " .. tostring(#src) .. " 字节")
+        end
+    end
+end
 
 local allOk = true
 for i = 1, #PATCHES do

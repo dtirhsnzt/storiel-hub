@@ -1149,9 +1149,12 @@ do
             if oldNamecall then return oldNamecall(self, ...) end
             return nil
         end
+        -- v19: 快路径: 不是 4 个远程对象就直接放行(省掉每次 namecall 的 pcall(getnamecallmethod))
+        if self ~= PE and self ~= PF and self ~= UE and self ~= CM then
+            return oldNamecall(self, ...)
+        end
         local okM, method = pcall(getnamecallmethod)
-        if okM and (method == "FireServer" or method == "InvokeServer")
-            and (self == PE or self == PF or self == UE or self == CM) then
+        if okM and (method == "FireServer" or method == "InvokeServer") then
             local args = table.pack(...)   -- vararg 必须先收到外层, 内层函数不能直接 ... 
             local ok, block = pcall(function()
                 if S.consoleLog then
