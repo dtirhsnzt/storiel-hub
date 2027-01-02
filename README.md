@@ -5,7 +5,7 @@
 Roblox 游戏「圣奥里 / StOriel」（PlaceId `104841616983113`）的三件套 + 加载器。
 协议来自 12-22 ~ 12-26 的抓包整理；未在抓包里验证过的参数在脚本注释和界面里标了「实验」。
 
-**界面（v18）**：WindUI 原生标题栏三键保留不隐藏 —— `−` 缩放胶囊（原生收起，手机/PC 都显示 xloy 悬浮胶囊，点胶囊恢复）、`□` 横向/还原（接管原生 Fullscreen：宽扁横屏 ↔ 默认 560×430）、`×` 关闭脚本（接管原生 Close：卸载 Stealth+Hub，加载器加载时连加载器一起退出）。界面缩放默认**自动适配设备屏幕**（按 ViewportSize 算 0.45~0.95，旋转屏幕自动重算），「配置 → 界面」可关自动改手动滑块（50~100）。
+**界面（v19）**：WindUI 本地缓存（`xloy_WindUI_cache.lua`，第二次起秒开）+ 主循环按需降频（无功能 0.35s/有功能 0.10s）+ 破解循环空闲 1.5s。WindUI 原生标题栏三键保留不隐藏 —— `−` 缩放胶囊（原生收起，手机/PC 都显示 xloy 悬浮胶囊，点胶囊恢复）、`□` 横向/还原（接管原生 Fullscreen：宽扁横屏 ↔ 默认 560×430）、`×` 关闭脚本（接管原生 Close：卸载 Stealth+Hub，加载器加载时连加载器一起退出）。界面缩放默认**自动适配设备屏幕**（按 ViewportSize 算 0.45~0.95，旋转屏幕自动重算），「配置 → 界面」可关自动改手动滑块（50~100）。
 
 **最快上手**（执行器里直接粘这一行，加载器已内置本仓库 `github = "dtirhsnzt/storiel-hub"`）：
 
@@ -51,6 +51,15 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 - 日志写到 `GrabKit/流量日志.txt`，导出在 `GrabKit/导出/`
 - 完整改版文件：`/workspace/xloy_Grab_v1.lua`（9.6MB，可自行上传到网盘/仓库）
 
+**只抓还缺的协议**（带调用者脚本+行号、自动生成调用代码、新 verb/新 remote 也抓）用缺口专项抓包器 Missing：
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_Missing.lua"))()
+```
+- `MISS`：handcuff / hackingMinigame / hideCharacterLocation / talkToMission / takeDamage / questCompleted / questFastTravel / toolGrip / modifyInventory / propertyListener / equipItem / bullet / damage / ragdoll / 整条 ChangeMoney
+- `NEW`：已知名单外的 verb（如出租车相关）；`NEWR`：没见过名字的 remote；面板「模式:缺口/全抓」可切全抓
+- 每行形如 `[MISS] OUT PlayerEvent:FireServer[handcuff](...) <- 脚本全名:行号`；输出 `抓包数据/StOriel_missing.log`、`_missing_code.txt`（可直接粘贴的调用代码）、`_missing_verbs.txt`
+
 **被 267 体验封禁 / 想弄清它怎么检测**时，用只读的反作弊侦查扫描（扫反作弊脚本关键词 + 可疑 remote）：
 
 ```lua
@@ -78,13 +87,14 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 ├── secure_dist/                build_secure.py 生成的混淆产物 + manifest.json
 ├── scripts/
 │   ├── StOriel_Stealth.lua     反作弊绕过层 v8
-│   ├── StOriel_Hub.lua         功能面板 v18（WindUI，xloy付费版）
+│   ├── StOriel_Hub.lua         功能面板 v19（WindUI，xloy付费版）
 │   ├── StOriel_Probe.lua       抓包器 v12（原生 UI + 形状通道）
 │   ├── StOriel_Focus.lua       定向抓包器 v6（只抓还没确认的协议）
 │   ├── StOriel_Target.lua      8 项专项抓包器 v3（出站+入站+返回, 抓 8 组未确认协议）
 │   ├── StOriel_CatchAll.lua    全量抓包器 v2（只抓没抓过的, 自动跳过已抓名单, 自动分卷 + verb 汇总）
 │   ├── xloy_Grab.lua           xloy 全能抓包加载器 v1.0.0（第三方全能抓取工具 3.2.82 + Stealth + 跳过已抓 + 改品牌）
-│   ├── StOriel_ACScan.lua      反作弊侦查 v1（只读: 扫反作弊关键词的本地脚本 + 可疑 remote）
+│   ├── StOriel_ACScan.lua      反作弊侦查 v1.1（只读: 扫反作弊/查执行器/查界面关键词的本地脚本 + 可疑 remote）
+│   ├── StOriel_Missing.lua     缺口协议专项抓包 v1（MISS/NEW/NEWR + 调用者脚本行号 + 生成调用代码）
 │   └── StOriel_StaminaDiag.lua 体力诊断 v3（只读: 属性/Value/脚本 + Framework 模块探查 + setStaminaOrFood 调用栈/upvalue TRACE）
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
@@ -248,14 +258,16 @@ git add . && git commit -m "update scripts" && git push
 | `StOriel_Loader.lua` | v4 | WindUI 窗口 `xloy`；远程 raw/jsDelivr 回退 + 本地 10 目录；加载失败自动回滚；API 提前注册 |
 | `StOriel_Stealth.lua` | v8 | 稳化：名字可疑拦截只对执行器线程生效（游戏自身 remote 不再被误吞）；告警不再静默丢包/不再全关开关，只关危险项；无 checkcaller 执行器改为只观察；起手类限频放宽；hook watchdog 被还原时自动重装 |
 | `StOriel_Hub.lua` | v18 | v17 + 不隐藏 WindUI 原生三键（透明层接管 □=横向/还原、×=关闭脚本，− 保留原生胶囊），界面缩放默认自动适配设备屏幕（autoUi，ViewportSize 计算 0.45~0.95，旋转重算），配置页「自动适配屏幕」开关 + 手动滑块；窗口 560×430 |
+| `StOriel_Hub.lua` | v19 | v18 + 性能：主循环按需降频（没开功能 0.35s 醒一次、开了 0.10s）、一次取角色不重复 FindFirstChildOfClass、破解循环空闲 1.5s、WindUI 本地缓存 `xloy_WindUI_cache.lua`（首次下载后复用，省 1.3MB/次） |
 | `StOriel_Focus.lua` | v6 | v5 + wrapper 里 `getnamecallmethod()` 加 pcall 保护、去掉「错误 100 次后停止抓包」的门控；其余同 v5 |
 | `StOriel_Probe.lua` | v12 | v11 + wrapper 里 `getnamecallmethod()` 加 pcall 保护、去掉「错误 100 次后停止抓包」的门控 |
 | `StOriel_Target.lua` | v3 | v2 + 防漏抓：按 remote 实例名匹配（修 ChangeMoney label bug）、入站挂全部 RemoteEvent/UnreliableEvent、verb 藏 table/移位也认（ALL_VERBS）、运行期新增 remote 自动纳入、错误不再停止抓包、去重上限放宽到 24/500、长 payload 不截断、RET 带 verb、启动清空旧日志 |
 | `StOriel_StaminaDiag.lua` | v3 | v2 + Framework.Core / Framework.Character 模块探查（require 返回表键、getsenv 数字键与相关键、函数 upvalue 里带 stamina 的）+ TRACE：临时 hook `__namecall` 抓一次游戏自己发的 `setStaminaOrFood`，打印完整调用栈的帧与每帧函数 upvalue 名/类型/值（定位真正存体力的变量）；trace 写 `抓包数据/StOriel_stamina_trace.txt` |
 | `StOriel_CatchAll.lua` | v2 | 全量抓包 + **自动跳过已抓过的**：默认用 KNOWN_VERBS（Probe 实测名单 100+ verb）/ AccessData / 噪声 remote 过滤，名单外的新 verb、新 remote 全抓且不去重；面板「跳已抓:开/关」可切换成全抓；4MB 分卷 + `_verbs.txt` 汇总；队列上限 4000 行超了丢最旧并计数；自带 Stealth |
 | `xloy_Grab.lua` | v1.0.0 | 运行时加载 mrkfqqwee/QuanNengZhuaQu 3.2.81/11.lua（全能抓取工具 3.2.82）并打补丁：品牌改 xloy 全能抓包 / 自动加载 Stealth v8 / 默认跳过 StOriel 已知协议（出站+入站+namecall 快路径）/ 启动提示带反作弊状态；首次下载 9.8MB 后缓存 `xloyGrab_base_3.2.82.lua`；完整改版存 `/workspace/xloy_Grab_v1.lua` |
-| `StOriel_ACScan.lua` | v1 | 反作弊侦查（只读）：扫 PlayerScripts/PlayerGui/ReplicatedStorage/ReplicatedFirst/StarterPlayer/Workspace 的 LuaSourceContainer 字节码里含 anticheat/exploit/detect/kick/ban/report/flag 等关键词的脚本并输出命中上下文字符串；列出名字含 flag/ban/kick/report/anti/detect 的可疑 remote；写 `抓包数据/StOriel_acscan.txt` + 剪贴板 |
-| `StOriel_AllInOne.lua` | v8 | Stealth v8 + Hub v18 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
+| `StOriel_ACScan.lua` | v1.1 | v1 + 关键词补充: getgenv/hookfunction/hookmetamethod/getrawmetatable/getconnections/getscriptbytecode/getsenv/executor/synapse/delta/windui/screengui/storiel/grabkit (查客户端反作弊是不是在扫执行器痕迹或界面) |
+| `StOriel_Missing.lua` | v1 | 缺口协议专项抓包：MISS 清单（PlayerFunc handcuff/hackingMinigame/hideCharacterLocation/talkToMission、PlayerEvent takeDamage/questCompleted/questFastTravel/弹药相关/bullet/damage/ragdoll、整条 ChangeMoney）+ NEW（名单外 verb）+ NEWR（陌生 remote）；出站+入站+InvokeServer返回值；每条带调用者 `getcallingscript`/debug 栈；生成可直接粘贴的调用代码（`StOriel_missing_code.txt` + 面板复制代码）；「缺口/全抓」切换；自带 Stealth |
+| `StOriel_AllInOne.lua` | v9 | Stealth v8 + Hub v19 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
 
 ## 许可
 
