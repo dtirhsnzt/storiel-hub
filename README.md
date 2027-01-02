@@ -51,6 +51,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 - 日志写到 `GrabKit/流量日志.txt`，导出在 `GrabKit/导出/`
 - 完整改版文件：`/workspace/xloy_Grab_v1.lua`（9.6MB，可自行上传到网盘/仓库）
 
+**被 267 体验封禁 / 想弄清它怎么检测**时，用只读的反作弊侦查扫描（扫反作弊脚本关键词 + 可疑 remote）：
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub/main/scripts/StOriel_ACScan.lua"))()
+```
+
 体力诊断（只读，不改游戏；输出体力相关的属性/Value、相关本地脚本、Stealth 状态，并存 `抓包数据/StOriel_stamina_diag.txt` + 复制剪贴板）：
 
 ```lua
@@ -78,6 +84,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/dtirhsnzt/storiel-hub
 │   ├── StOriel_Target.lua      8 项专项抓包器 v3（出站+入站+返回, 抓 8 组未确认协议）
 │   ├── StOriel_CatchAll.lua    全量抓包器 v2（只抓没抓过的, 自动跳过已抓名单, 自动分卷 + verb 汇总）
 │   ├── xloy_Grab.lua           xloy 全能抓包加载器 v1.0.0（第三方全能抓取工具 3.2.82 + Stealth + 跳过已抓 + 改品牌）
+│   ├── StOriel_ACScan.lua      反作弊侦查 v1（只读: 扫反作弊关键词的本地脚本 + 可疑 remote）
 │   └── StOriel_StaminaDiag.lua 体力诊断 v3（只读: 属性/Value/脚本 + Framework 模块探查 + setStaminaOrFood 调用栈/upvalue TRACE）
 ├── dist/
 │   └── StOriel_AllInOne.lua    三件套合并版（由 tools/build_allinone.py 生成）
@@ -247,6 +254,7 @@ git add . && git commit -m "update scripts" && git push
 | `StOriel_StaminaDiag.lua` | v3 | v2 + Framework.Core / Framework.Character 模块探查（require 返回表键、getsenv 数字键与相关键、函数 upvalue 里带 stamina 的）+ TRACE：临时 hook `__namecall` 抓一次游戏自己发的 `setStaminaOrFood`，打印完整调用栈的帧与每帧函数 upvalue 名/类型/值（定位真正存体力的变量）；trace 写 `抓包数据/StOriel_stamina_trace.txt` |
 | `StOriel_CatchAll.lua` | v2 | 全量抓包 + **自动跳过已抓过的**：默认用 KNOWN_VERBS（Probe 实测名单 100+ verb）/ AccessData / 噪声 remote 过滤，名单外的新 verb、新 remote 全抓且不去重；面板「跳已抓:开/关」可切换成全抓；4MB 分卷 + `_verbs.txt` 汇总；队列上限 4000 行超了丢最旧并计数；自带 Stealth |
 | `xloy_Grab.lua` | v1.0.0 | 运行时加载 mrkfqqwee/QuanNengZhuaQu 3.2.81/11.lua（全能抓取工具 3.2.82）并打补丁：品牌改 xloy 全能抓包 / 自动加载 Stealth v8 / 默认跳过 StOriel 已知协议（出站+入站+namecall 快路径）/ 启动提示带反作弊状态；首次下载 9.8MB 后缓存 `xloyGrab_base_3.2.82.lua`；完整改版存 `/workspace/xloy_Grab_v1.lua` |
+| `StOriel_ACScan.lua` | v1 | 反作弊侦查（只读）：扫 PlayerScripts/PlayerGui/ReplicatedStorage/ReplicatedFirst/StarterPlayer/Workspace 的 LuaSourceContainer 字节码里含 anticheat/exploit/detect/kick/ban/report/flag 等关键词的脚本并输出命中上下文字符串；列出名字含 flag/ban/kick/report/anti/detect 的可疑 remote；写 `抓包数据/StOriel_acscan.txt` + 剪贴板 |
 | `StOriel_AllInOne.lua` | v8 | Stealth v8 + Hub v18 两段合并（不含抓包器，Hub 内容以 scripts 最新为准） |
 
 ## 许可
